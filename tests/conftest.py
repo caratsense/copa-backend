@@ -226,11 +226,17 @@ def db():
 @pytest.fixture
 def client():
     """
-    TestClient without lifespan.
+    TestClient *with* lifespan, because `with TestClient(app)` runs it.
 
-    The app's lifespan runs Postgres-specific ALTER TABLE migrations and captures
-    the event loop for the sync→async broadcast bridge; neither is wanted here,
-    and the tests assert on broadcast behaviour directly instead.
+    This said "without lifespan" for a long time and that was simply untrue:
+    entering the context manager starts it, which is why every run prints a
+    column of "[Migration] Skipped" — the startup ALTERs are Postgres syntax
+    meeting SQLite, each one caught and logged.
+
+    Worth stating correctly, because it decides what is covered. The lifespan
+    also captures the event loop for the sync→async broadcast bridge and starts
+    the watchdog, and the watchdog stands itself down outside production, so
+    what these tests exercise is the real startup path.
     """
     with TestClient(app) as c:
         yield c
