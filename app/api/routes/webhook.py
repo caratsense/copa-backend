@@ -103,10 +103,8 @@ def _dedupe_store():
     """The de-duplication store. Built once, replaceable in tests."""
     global _dedupe_client
     if _dedupe_client is None:
-        import redis as redis_lib
-        _dedupe_client = redis_lib.from_url(
-            settings.REDIS_URL, db=2, decode_responses=True
-        )
+        from app.core.redis_client import redis_client
+        _dedupe_client = redis_client(db=2)
     return _dedupe_client
 
 

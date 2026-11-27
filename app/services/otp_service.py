@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 import httpx
 import redis
+from app.core.redis_client import redis_client
 from app.config import get_settings
 
 settings = get_settings()
@@ -64,7 +65,7 @@ TWOFACTOR_BASE = "https://2factor.in/API/V1"
 
 def _get_redis():
     try:
-        return redis.from_url(settings.REDIS_URL, decode_responses=True)
+        return redis_client()
     except Exception:
         return None
 

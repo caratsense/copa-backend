@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from typing import Iterable, Optional
 
 import redis
+from app.core.redis_client import redis_client
 
 from app.config import get_settings
 
@@ -46,7 +47,7 @@ SPEED_HISTORY_SIZE = 10  # keep last N points for speed calculation
 STALE_AFTER_SECONDS = 45
 
 
-# Module-level client. `redis.from_url` builds a connection pool, so constructing
+# Module-level client. `redis_client` builds a connection pool, so constructing
 # one per call (as this module used to) created a new pool for every GPS ping.
 _client: Optional[redis.Redis] = None
 
@@ -55,7 +56,7 @@ def _get_redis() -> Optional[redis.Redis]:
     global _client
     if _client is None:
         try:
-            _client = redis.from_url(settings.REDIS_URL, decode_responses=True)
+            _client = redis_client()
         except Exception as e:  # malformed REDIS_URL — nothing to retry
             logger.error("[Tracking] Cannot build Redis client: %s", e)
             return None

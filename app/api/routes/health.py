@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 import redis
+from app.core.redis_client import redis_client
 
 from app.db import get_db
 from app.config import get_settings
@@ -29,7 +30,7 @@ def health_check(db: Session = Depends(get_db)):
 
     # Redis check
     try:
-        r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+        r = redis_client()
         r.ping()
         status["redis"] = "ok"
     except Exception as e:

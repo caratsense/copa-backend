@@ -19,6 +19,7 @@ To add a new reaction to an event:
 import json
 import time
 import redis
+from app.core.redis_client import redis_client
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models.order import Order, OrderStatus
@@ -141,7 +142,7 @@ def process_morning_queue():
 def run_worker():
     print("[Worker] Starting event worker with WhatsApp notifications + morning scheduler...")
     print(f"[Worker] WhatsApp enabled: {getattr(settings, 'WHATSAPP_ENABLED', False)}")
-    r = redis.from_url(settings.REDIS_URL, decode_responses=True)
+    r = redis_client()
 
     last_morning_check = None  # track so we only run once per opening
 

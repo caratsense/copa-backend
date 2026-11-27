@@ -12,6 +12,7 @@ To add a new event type:
 
 import json
 import redis
+from app.core.redis_client import redis_client
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
@@ -31,7 +32,7 @@ EVENT_QUEUE_TTL = 7 * 24 * 3600  # a week
 def _get_redis():
     """Lazy Redis connection."""
     try:
-        return redis.from_url(settings.REDIS_URL, decode_responses=True)
+        return redis_client()
     except Exception:
         return None
 

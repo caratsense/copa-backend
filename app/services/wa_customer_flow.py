@@ -46,8 +46,8 @@ def _get_redis():
     if _client is not None:
         return _client
     try:
-        import redis
-        r = redis.from_url(settings.REDIS_URL, db=2, decode_responses=True)
+        from app.core.redis_client import redis_client
+        r = redis_client(db=2)
         r.ping()
         _client = r
         return _client
