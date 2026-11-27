@@ -113,6 +113,21 @@ class Settings(BaseSettings):
 
     # SMS OTP — 2factor.in
     SMS_ENABLED: bool = False
+
+    # ── Watchdog ─────────────────────────────────────────────────────────
+    # Ends the process when it has stopped answering requests, so the platform
+    # restarts it. See app/core/watchdog.py for why: on 2026-11-26 this service
+    # was up, healthy by every external measure, and served nothing for
+    # eighteen hours.
+    #
+    # Defaults chosen to be slow to act. Three failed probes at a 30s interval
+    # with a 10s timeout is around two minutes of a server that cannot answer
+    # its own loopback request — well past any load spike and plainly broken.
+    WATCHDOG_ENABLED: bool = True
+    WATCHDOG_INTERVAL_SECONDS: int = 30
+    WATCHDOG_TIMEOUT_SECONDS: int = 10
+    WATCHDOG_FAILURES_BEFORE_EXIT: int = 3
+    WATCHDOG_GRACE_SECONDS: int = 120
     TWOFACTOR_API_KEY: str = ""
     TWOFACTOR_TEMPLATE: str = ""     # optional: AUTOGEN template name from 2factor dashboard
     OTP_EXPIRY_SECONDS: int = 300    # 5 minutes

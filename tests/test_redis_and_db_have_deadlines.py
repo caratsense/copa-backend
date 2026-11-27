@@ -205,3 +205,42 @@ def test_sqlite_is_not_handed_postgres_connect_args():
 def test_every_postgres_url_spelling_is_recognised(url):
     """A URL spelled differently must not quietly lose its deadlines."""
     assert "connect_args" in engine_kwargs(url)
+
+
+# ── And nothing may reach the network without one either ─────────────────
+
+
+def test_every_outbound_http_call_sets_a_timeout():
+    """
+    httpx and requests both wait indefinitely by default.
+
+    Every call in the tree happens to set one today. This exists so that stays
+    true: an unbounded HTTP call inside a transaction is the same outage with a
+    different library.
+    """
+    import re
+
+    call = re.compile(r"(?:httpx|requests)\.(?:get|post|put|patch|delete|request)\s*\(")
+    offenders = []
+
+    for path in APP.rglob("*.py"):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for index, line in enumerate(lines):
+            if line.strip().startswith("#") or not call.search(line):
+                continue
+            # Read the whole argument list, which usually spans lines.
+            depth, chunk = 0, []
+            for probe in lines[index:index + 25]:
+                chunk.append(probe)
+                depth += probe.count("(") - probe.count(")")
+                if depth <= 0 and len(chunk) > 1:
+                    break
+                if depth == 0 and len(chunk) == 1:
+                    break
+            if "timeout" not in "\n".join(chunk):
+                offenders.append(f"{path.relative_to(APP.parent)}:{index + 1}: {line.strip()}")
+
+    assert not offenders, (
+        "these outbound calls can wait for ever; give each one a timeout:\n  "
+        + "\n  ".join(offenders)
+    )

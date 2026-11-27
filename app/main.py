@@ -159,6 +159,16 @@ async def lifespan(app: FastAPI):
     else:
         print("   Reminder sweep: off")
 
+    # ── The watchdog ─────────────────────────────────
+    # Something has to notice when this process is up but answering nothing.
+    # On 2026-11-26 nothing did, and the shop served no one for eighteen hours
+    # while every external signal said the service was healthy. See
+    # app/core/watchdog.py: it asks this server a question over loopback and,
+    # if it stops getting an answer, ends the process so the platform restarts
+    # it. Started last, so the probe target exists before anything watches it.
+    from app.core.watchdog import start as _start_watchdog
+    _start_watchdog(port=int(os.environ.get("PORT", 8000)))
+
     yield
 
     if reminders:
