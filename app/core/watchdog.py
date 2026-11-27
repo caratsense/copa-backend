@@ -135,7 +135,11 @@ def _probe(url: str, timeout: float) -> bool:
 
 def _run(url: str, interval: float, timeout: float, allowed_failures: int,
          grace: float) -> None:
-    logger.info(
+    # WARNING rather than INFO, and not because this is alarming. Production
+    # filters app-logger INFO, so after the first deploy the only way to show
+    # the watchdog was running at all was to read loopback hits out of the
+    # access log. "Is my protection on?" has to be answerable from the log.
+    logger.warning(
         "[WATCHDOG] watching %s every %ss; will end the process after %s "
         "consecutive failures", url, interval, allowed_failures,
     )
@@ -157,7 +161,7 @@ def _run(url: str, interval: float, timeout: float, allowed_failures: int,
                     "[WATCHDOG] serving again after %s failed probe(s)", consecutive
                 )
             if not ever_succeeded:
-                logger.info("[WATCHDOG] probe reachable; now armed.")
+                logger.warning("[WATCHDOG] probe reachable; now armed.")
             ever_succeeded = True
             consecutive = 0
         else:
@@ -203,7 +207,7 @@ def start(port: int) -> threading.Thread | None:
 
     settings = get_settings()
     if not settings.WATCHDOG_ENABLED:
-        logger.info("[WATCHDOG] disabled by configuration.")
+        logger.warning("[WATCHDOG] disabled by configuration.")
         return None
     if not settings.is_production:
         # Nothing should be killing a test run or a development server.

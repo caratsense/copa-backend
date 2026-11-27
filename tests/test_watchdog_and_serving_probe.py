@@ -7,6 +7,7 @@ tests cover the two halves of the answer: a probe that can actually detect it,
 and a watchdog conservative enough to be trusted with ending the process.
 """
 import inspect
+import logging
 
 import pytest
 
@@ -202,3 +203,45 @@ def test_the_defaults_are_slow_to_act():
     assert worst_case >= 90, f"only {worst_case}s of unresponsiveness before exiting"
     assert s.WATCHDOG_FAILURES_BEFORE_EXIT >= 2, "one bad probe must not be enough"
     assert s.WATCHDOG_GRACE_SECONDS >= 60, "a booting app needs room"
+
+
+# ── Saying so out loud ───────────────────────────────────────────────────
+
+
+def _level_of(caplog, fragment: str) -> int:
+    hits = [r for r in caplog.records if fragment in r.getMessage()]
+    assert hits, f"nothing was logged containing {fragment!r}"
+    return hits[0].levelno
+
+
+def test_the_watchdog_says_out_loud_that_it_is_watching(quiet_watchdog, monkeypatch,
+                                                        caplog):
+    """
+    "Is my protection on?" has to be answerable from the log.
+
+    Production filters app-logger INFO, so on the first deploy the only way to
+    show the watchdog had started was to pick its loopback requests out of the
+    access log. These two lines are the ones that say it began and that it is
+    armed, so they are logged at a level production actually prints.
+    """
+    monkeypatch.setattr(watchdog, "_probe", lambda *a, **kw: True)
+
+    with caplog.at_level(logging.INFO, logger=watchdog.logger.name):
+        with pytest.raises(Stop):          # the fixture cuts the loop off
+            watchdog._run("http://127.0.0.1:8000/health/serving",
+                          interval=0, timeout=0, allowed_failures=3, grace=0)
+
+    assert _level_of(caplog, "watching http://") >= logging.WARNING
+    assert _level_of(caplog, "now armed") >= logging.WARNING
+
+
+def test_being_switched_off_is_not_whispered(monkeypatch, caplog):
+    """The log should show that the shop is running without this protection."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "WATCHDOG_ENABLED", False)
+
+    with caplog.at_level(logging.INFO, logger=watchdog.logger.name):
+        assert watchdog.start(port=8000) is None
+
+    assert _level_of(caplog, "disabled by configuration") >= logging.WARNING
