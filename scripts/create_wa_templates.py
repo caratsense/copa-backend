@@ -1,0 +1,174 @@
+"""
+Create, in Meta, the message templates this codebase expects to exist.
+
+WHY THIS EXISTS
+---------------
+A template that is written in app/services/wa_templates.py but never created
+in WhatsApp Manager fails at send time with
+
+    (#132001) template name (order_ready_for_pickup) does not exist in en
+
+and fails that way for ever, silently, for every customer. On 27 November 2026
+the shop had five such templates and nineteen failed messages behind them. The
+worst was order_ready_for_pickup: since 30 October, no customer collecting an
+order had been told it was ready.
+
+Nothing in the code could have caught that — the templates are right here, and
+look fine. The only authority on whether a template exists is Meta, which is
+what this script asks.
+
+WHAT IT DOES
+------------
+Reads the template registry, asks Meta which of them exist, and submits the
+ones that do not. Everything already there is left alone, so running it twice
+is safe and running it after adding one template creates only that one.
+
+Submitting is not publishing: Meta reviews each template, usually within
+minutes, and the status comes back PENDING before it becomes APPROVED. A
+rejected template has to be reworded, which is a decision for a person.
+
+USAGE
+-----
+    python -m scripts.create_wa_templates --waba <id> [--apply] [--only key]
+
+Without --apply it prints exactly what it would send and sends nothing. The
+WhatsApp Business Account id is on Meta's API Setup page; it is an identifier
+rather than a secret, but the token this uses is read from the environment and
+is never printed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+import httpx
+
+from app.config import get_settings
+from app.services.wa_templates import TEMPLATES, get as resolve
+
+# Order updates a customer asked for by placing an order, and the shop's own
+# notifications about them. Not marketing: none of these sells anything, and a
+# template in the wrong category is rejected or priced wrongly.
+CATEGORY = "UTILITY"
+
+# One plausible value per placeholder, which Meta requires in order to review
+# a template that has any. Deliberately realistic — a reviewer reading
+# "{{1}} {{2}}" filled with "test test" has no idea what the message is for.
+EXAMPLES: dict[str, list[str]] = {
+    "customer_name": "Shilpa",
+    "order_id": "55",
+    "amount_due": "Rs 1,700",
+    "pay_link": "https://cakeoclock.co.in/orders/55",
+    "pickup_details": "Cake O' Clock, Gomti Nagar, Lucknow",
+    "slot": "Friday 28 November, 2:00 pm",
+    "items": "1x Whole Wheat Dates & Walnut Tea Cake",
+    "photo_url": "https://cakeoclock.co.in/proof/55.jpg",
+    "customer_phone": "+91 70804 19999",
+    "delivery_time": "Friday 28 November, 2:00 pm",
+    "rider_name": "Rahul",
+    "address": "3/41 Vivek Khand, Gomti Nagar",
+    "reason": "Nobody was at the address",
+    "baker_name": "Bina",
+    "status": "In the kitchen",
+}
+
+
+def body_text(fallback: str) -> str:
+    """
+    The registry's fallback text, in Meta's placeholder spelling.
+
+    The fallback is written for a plain-text message and uses {1}; a template
+    body uses {{1}}. Keeping one source for both is the point — a template
+    whose approved wording has drifted from the fallback is a message that
+    reads differently depending on whether Meta happened to accept it.
+    """
+    out = fallback
+    for n in range(1, 11):
+        out = out.replace("{%d}" % n, "{{%d}}" % n)
+    return out.strip()
+
+
+def payload_for(key: str) -> dict:
+    t = resolve(key)
+    text = body_text(t.fallback or "")
+    examples = [EXAMPLES.get(v, v.replace("_", " ").title()) for v in t.variables]
+    body: dict = {"type": "BODY", "text": text}
+    if t.variables:
+        body["example"] = {"body_text": [examples]}
+    return {
+        "name": t.meta_name,
+        "language": get_settings().WHATSAPP_TEMPLATE_LANG,
+        "category": CATEGORY,
+        "components": [body],
+    }
+
+
+def existing(waba: str, token: str, version: str) -> set[tuple[str, str]]:
+    """Every (name, language) Meta already holds for this account."""
+    found: set[tuple[str, str]] = set()
+    url = f"https://graph.facebook.com/{version}/{waba}/message_templates"
+    params = {"limit": 200, "fields": "name,language,status"}
+    while url:
+        r = httpx.get(url, params=params, headers={"Authorization": f"Bearer {token}"},
+                      timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        for row in data.get("data", []):
+            found.add((row.get("name"), row.get("language")))
+            print(f"    have  {row.get('name'):<32} {row.get('language'):<7} {row.get('status')}")
+        url = (data.get("paging") or {}).get("next")
+        params = None
+    return found
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--waba", required=True, help="WhatsApp Business Account id")
+    ap.add_argument("--apply", action="store_true", help="actually submit; otherwise dry run")
+    ap.add_argument("--only", action="append", help="limit to these template keys")
+    args = ap.parse_args()
+
+    s = get_settings()
+    token, version, lang = s.WHATSAPP_TOKEN, s.WHATSAPP_API_VERSION, s.WHATSAPP_TEMPLATE_LANG
+    if not token:
+        print("WHATSAPP_TOKEN is not set in this environment.")
+        return 2
+
+    print(f"Account {args.waba}, language {lang!r}, api {version}")
+    print("  Asking Meta what already exists:")
+    have = existing(args.waba, token, version)
+
+    keys = args.only or sorted(TEMPLATES)
+    missing = [k for k in keys if (resolve(k).meta_name, lang) not in have]
+    if not missing:
+        print("\nNothing to do: every template this code sends already exists.")
+        return 0
+
+    print(f"\n{len(missing)} to create: {', '.join(missing)}")
+    failures = 0
+    for key in missing:
+        body = payload_for(key)
+        print("\n" + "=" * 66)
+        print(json.dumps(body, indent=2, ensure_ascii=False))
+        if not args.apply:
+            continue
+        r = httpx.post(
+            f"https://graph.facebook.com/{version}/{args.waba}/message_templates",
+            headers={"Authorization": f"Bearer {token}"},
+            json=body, timeout=30,
+        )
+        out = r.json()
+        if r.status_code >= 400:
+            failures += 1
+            print(f"  REFUSED [{r.status_code}] {json.dumps(out.get('error', out))[:400]}")
+        else:
+            print(f"  submitted: id={out.get('id')} status={out.get('status')}")
+
+    if not args.apply:
+        print("\nDry run. Nothing was sent. Add --apply to submit these.")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
