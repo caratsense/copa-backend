@@ -122,11 +122,35 @@ def existing(waba: str, token: str, version: str) -> set[tuple[str, str]]:
     return found
 
 
+def owns_our_number(waba: str, token: str, version: str, phone_id: str) -> tuple[bool, list[str]]:
+    """
+    Does this account actually own the number the shop sends from?
+
+    Worth asking before submitting anything. A Meta app can have several
+    numbers attached - typically the real one and Meta's +1 555 test number -
+    and the API Setup page shows a *different* Business Account id depending on
+    which one is selected in the From dropdown. Reading the id while the test
+    number is selected gives a real, valid, authenticating account id that
+    holds none of this shop's templates. Submitting into it would create
+    twenty-two templates on a sandbox account and none where they are needed.
+    """
+    r = httpx.get(
+        f"https://graph.facebook.com/{version}/{waba}/phone_numbers",
+        params={"fields": "id,display_phone_number,verified_name"},
+        headers={"Authorization": f"Bearer {token}"}, timeout=30,
+    )
+    rows = r.json().get("data", [])
+    held = [f"{x.get('display_phone_number')} ({x.get('verified_name')})" for x in rows]
+    return any(x.get("id") == phone_id for x in rows), held
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--waba", required=True, help="WhatsApp Business Account id")
     ap.add_argument("--apply", action="store_true", help="actually submit; otherwise dry run")
     ap.add_argument("--only", action="append", help="limit to these template keys")
+    ap.add_argument("--force", action="store_true",
+                    help="submit even if the account does not own our sending number")
     args = ap.parse_args()
 
     s = get_settings()
@@ -136,6 +160,20 @@ def main() -> int:
         return 2
 
     print(f"Account {args.waba}, language {lang!r}, api {version}")
+
+    mine, held = owns_our_number(args.waba, token, version, s.WHATSAPP_PHONE_ID.strip())
+    if not mine:
+        print()
+        print("  This account does not own the number this shop sends from.")
+        print("  Numbers on it:", ", ".join(held) or "none")
+        print("  Templates created here would never be used. On Meta's API Setup")
+        print("  page, set the From dropdown to the shop's own number first: the")
+        print("  Business Account id shown changes with it.")
+        if not args.force:
+            return 2
+        print("  --force given; continuing anyway.")
+    else:
+        print("  Confirmed: this account owns the number the shop sends from.")
     print("  Asking Meta what already exists:")
     have = existing(args.waba, token, version)
 
