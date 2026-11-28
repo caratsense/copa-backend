@@ -91,6 +91,15 @@ class Settings(BaseSettings):
 
     # AI Parser (Groq — free, fast)
     GROQ_API_KEY: str = ""
+    # Which Groq models to call. Settings rather than literals because this is
+    # exactly how the WhatsApp bot's text parser died: it called
+    # llama-3.1-8b-instant, Groq retired it, and every parse failed silently
+    # from then on. Nothing in the shop could be changed without a deploy, and
+    # nothing said anything was wrong — only the exact keywords kept working.
+    # Verified against the live key on 2026-11-28: gpt-oss-20b answered all
+    # eight real phrasings correctly, Hinglish included.
+    GROQ_CHAT_MODEL: str = "openai/gpt-oss-20b"
+    GROQ_TRANSCRIBE_MODEL: str = "whisper-large-v3"
     GEMINI_API_KEY: str = ""  # kept for backward compat
     GEMINI_MODEL: str = "gemini-2.0-flash"
 

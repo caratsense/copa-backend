@@ -30,7 +30,8 @@ def transcribe_voice(audio_url: str) -> str:
         with open(path, "rb") as af:
             resp = httpx.post(GROQ_WHISPER_URL, headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"},
                 files={"file": ("voice.ogg", af, "audio/ogg")},
-                data={"model": "whisper-large-v3", "language": "hi", "response_format": "json"}, timeout=30)
+                data={"model": settings.GROQ_TRANSCRIBE_MODEL, "language": "hi",
+                      "response_format": "json"}, timeout=30)
         os.unlink(path)
         if resp.status_code == 200:
             text = resp.json().get("text", "").strip()
@@ -224,9 +225,14 @@ IMPORTANT: If someone asks a question (suggest, price, timing, delivery, flavors
 
     resp = httpx.post(GROQ_CHAT_URL,
         headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}", "Content-Type": "application/json"},
-        json={"model": "llama-3.1-8b-instant",
+        json={"model": settings.GROQ_CHAT_MODEL,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": message}],
-            "temperature": 0.15, "max_tokens": 300}, timeout=10)
+            "temperature": 0.15, "max_tokens": 300,
+            # Ask Groq for JSON rather than hoping for it. The reply is parsed
+            # with json.loads, so a model that explains itself first, or wraps
+            # the object in prose, breaks the bot as surely as a retired model
+            # does. The fence-stripping below stays as a second line.
+            "response_format": {"type": "json_object"}}, timeout=10)
     resp.raise_for_status()
     text = resp.json()["choices"][0]["message"]["content"]
     text = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
