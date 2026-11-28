@@ -23,6 +23,8 @@ To add a new pricing dimension:
 4. Register the admin CRUD route in app/api/routes/admin.py
 """
 
+import re
+
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
@@ -42,6 +44,26 @@ from app.schemas import ItemCustomization, PriceBreakdown, PricingRequest, Prici
 # four sponge rows and nothing else. The catalogue's own per-kg cakes are
 # untouched and still sell at 500g.
 MIN_CUSTOM_CAKE_KG = 1.0
+
+# "500g" -> 0.5, "1kg" -> 1.0, "1.5kg" -> 1.5, "500gm" -> 0.5.
+_SIZE_WEIGHT = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(kgs?|gms?|g)\s*$", re.IGNORECASE)
+
+
+def size_weight_kg(name: str | None) -> float | None:
+    """
+    The weight a size label names, in kilograms, or None if it names none.
+
+    Read from the label rather than from the SizeRule's multiplier, which is a
+    *price* multiplier. They agree in this shop today — 500g is priced at 0.5x
+    — but the admin can edit a multiplier, and the day somebody discounts bulk
+    by pricing 3kg at 2.6x, a weight read from multipliers starts being wrong
+    without anything saying so.
+    """
+    found = _SIZE_WEIGHT.match(name or "")
+    if not found:
+        return None
+    value = float(found.group(1))
+    return value if found.group(2).lower().startswith("kg") else value / 1000.0
 
 # The floor under every paid delivery zone.
 #
@@ -220,6 +242,29 @@ def calculate_item_price(
                 detail=(f"A customised cake starts at {MIN_CUSTOM_CAKE_KG:g}kg. "
                         f"Choose 1kg or larger."),
             )
+        # This cake's own floor. Same reasoning as the rule above it: the menu
+        # already stops offering the smaller sizes, but the cart posts a size
+        # string, so without this a 500g Basque cheesecake remains orderable
+        # by anyone who sends one — and the first anybody would know of it is
+        # the kitchen being handed an order it cannot bake.
+        floor = float(product.min_weight_kg or 0)
+        if floor > 0:
+            ordered = size_weight_kg(customization.size)
+            if ordered is None:
+                # No size named. That prices as 1kg, so it is only a problem
+                # for a cake whose floor is above 1kg.
+                if floor > 1.0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(f"'{product.name}' starts at {floor:g}kg. "
+                                f"Choose a size of {floor:g}kg or larger."),
+                    )
+            elif ordered < floor - 1e-9:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(f"'{product.name}' starts at {floor:g}kg, so it is not "
+                            f"made in {customization.size}."),
+                )
         size_multiplier = float(size_row.multiplier) if size_row else 1.0
         size_adjusted = round(base_price * size_multiplier, 2)
     else:

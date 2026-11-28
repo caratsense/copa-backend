@@ -111,6 +111,12 @@ async def lifespan(app: FastAPI):
             # sold out on the first boot after the deploy.
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS stock INTEGER",
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS sold_out BOOLEAN NOT NULL DEFAULT FALSE",
+            # The smallest weight a cake is actually baked in. Nullable, so
+            # every existing product keeps the shop-wide size list it has
+            # today and adding the column changes nothing on its own.
+            # Product.min_weight_kg is a mapped column, so it has to exist
+            # before the code that names it reaches production.
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS min_weight_kg DOUBLE PRECISION",
             "ALTER TABLE extras ADD COLUMN IF NOT EXISTS stock INTEGER",
             "ALTER TABLE extras ADD COLUMN IF NOT EXISTS sold_out BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE addon_rules ADD COLUMN IF NOT EXISTS sold_out BOOLEAN NOT NULL DEFAULT FALSE",

@@ -272,6 +272,11 @@ class ProductCreate(BaseModel):
     # default, and an explicit None would be written as NULL. The public menu
     # sorts products by this value, and NULL is not comparable to an int.
     sort_order: int = 0
+    # The smallest weight this cake is made in, in kg. None means no floor,
+    # which is the ordinary case. Only meaningful for a per-kg product that
+    # uses the shop-wide size list; a product with its own options already
+    # states exactly which sizes it comes in.
+    min_weight_kg: Optional[float] = None
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
@@ -286,6 +291,9 @@ class ProductUpdate(BaseModel):
     # same thing POST /admin/sections/assign-product does with a null section.
     section_id: Optional[int] = None
     sort_order: Optional[int] = None
+    # Sending this explicitly as null clears the floor, putting the product
+    # back on the full shop-wide size list.
+    min_weight_kg: Optional[float] = None
 
 class ProductOptionBase(BaseModel):
     """
@@ -357,6 +365,10 @@ class ProductRead(BaseModel):
     # is non-empty these are the ONLY sizes this product can be ordered in, and
     # the client must not offer the global size list for it.
     options: list[ProductOptionRead] = Field(default_factory=list)
+    # The smallest weight this cake is baked in, in kg, or None for no floor.
+    # A client offering the shop-wide size list for a per-kg product must drop
+    # every size below this, or it will sell a cake the kitchen cannot make.
+    min_weight_kg: Optional[float] = None
     # ── Stock ──
     # `stock` is None for anything not counted, which is most of a made-to-order
     # catalogue. `sold_out` is the switch for the things that have no count.

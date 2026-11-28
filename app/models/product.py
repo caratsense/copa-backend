@@ -40,6 +40,24 @@ class Product(StockTracked, Base):
     # engine was already making about every product; this column writes it down
     # rather than changing it. See app/services/pricing_engine.py.
     pricing_unit = Column(String, nullable=False, server_default="kg", default="kg")
+    # The smallest weight this cake is actually made in, in kilograms.
+    #
+    # A per-kg product with no options of its own is offered in every size the
+    # shop sells, because the size list is shop-wide and knows nothing about
+    # any particular cake. That is wrong for the ones with a floor: a Basque
+    # cheesecake is not baked at 500g, and offering it was offering something
+    # the kitchen would have had to refuse after taking the money.
+    #
+    # Null means no floor, which is every existing product and the ordinary
+    # case.
+    #
+    # Compared against the weight read out of a SizeRule's *name*, not its
+    # multiplier. The two happen to agree in this shop today — 500g carries
+    # 0.5, 3.5kg carries 3.5 — but multiplier is a price multiplier that the
+    # admin can edit, and the day somebody prices 2kg at 1.8x to give bulk a
+    # discount, a filter reading multipliers would quietly start hiding sizes
+    # the kitchen does make.
+    min_weight_kg = Column(Float, nullable=True)
     section_id = Column(Integer, ForeignKey("menu_sections.id"), nullable=True, index=True)
     sort_order = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
