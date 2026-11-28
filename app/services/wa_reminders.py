@@ -150,18 +150,28 @@ def _pay_link(order: Order) -> str:
     return f"{base}/orders/{order.id}" if base else ""
 
 
-def send_payment_chase(db: Session, order: Order) -> bool:
+def send_payment_chase(db: Session, order: Order, force: bool = False) -> bool:
     """
-    Ask for the payment once, and tell the shop at the same moment.
+    Ask for the payment, and tell the shop at the same moment.
 
     Returns whether anything was sent, so a caller can count. False means it
     had already been done, which is the normal answer on every run after the
     first.
+
+    `force` is the admin pressing "send payment reminder" on the order page.
+    The automatic chase goes out once and once only — a customer who has
+    decided not to pay should not be chased by a machine every quarter of an
+    hour — but a person who has looked at the order and chosen to ask again is
+    not that, and the once-only rule should not be the reason they cannot.
+
+    A forced send goes to the customer alone. The admin copy exists to tell
+    the shop something it did not know; when the shop is the one pressing the
+    button it already knows, and sending it would be the shop texting itself.
     """
     from app.services.wa_notifications import _consenting_admins, _money, _send
 
     locked = _lock_order(db, order.id) or order
-    if already_sent(db, locked.id, "order_payment_pending"):
+    if not force and already_sent(db, locked.id, "order_payment_pending"):
         return False
 
     _enrich_order(locked)
@@ -175,12 +185,13 @@ def send_payment_chase(db: Session, order: Order) -> bool:
         "payment_pending", "customer",
         may_message(customer) and bool(phone),
     )
-    for admin in _consenting_admins(db):
-        _send(
-            db, locked, "admin_payment_pending", admin.phone,
-            [str(locked.id), locked.customer_name or "Customer", phone or "-", amount],
-            "payment_pending", "admin", True,
-        )
+    if not force:
+        for admin in _consenting_admins(db):
+            _send(
+                db, locked, "admin_payment_pending", admin.phone,
+                [str(locked.id), locked.customer_name or "Customer", phone or "-", amount],
+                "payment_pending", "admin", True,
+            )
     db.commit()
     return True
 

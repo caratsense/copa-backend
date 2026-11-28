@@ -19,6 +19,7 @@ from app.core.auth import get_current_user, require_admin, require_role
 from app.schemas import (
     OrderCreate, OrderRead, StatusUpdate, PaymentUpdate, PriorityUpdate,
     EventRead, OrderTrackingRead, OrderAttachmentRead, OrderNoteCreate,
+    MuteUpdate, ReminderSent,
 )
 from app.services.order_service import (
     create_order, update_order_status, update_payment_status,
@@ -154,6 +155,110 @@ def update_priority(
     db.refresh(order)
     _enrich_order(order)
     return order
+
+
+@router.patch("/{order_id}/mute", response_model=OrderRead)
+def update_mute(
+    order_id: int,
+    data: MuteUpdate,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """
+    Stop, or restart, this order's automatic messages to the customer.
+
+    For the order being handled by voice, the one placed twice by mistake, and
+    the customer who has asked not to be messaged about it. The shop carries
+    on working the order exactly as before and the admin, baker and rider
+    notifications are untouched — only the customer hears nothing.
+
+    Recorded on the event timeline, because "why did the customer never get
+    told their cake was ready" needs an answer that is not guesswork.
+    """
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    if bool(order.messages_muted) == data.muted:
+        _enrich_order(order)
+        return order
+
+    order.messages_muted = data.muted
+    emit_event(
+        db, order.id,
+        "ORDER_MESSAGES_MUTED" if data.muted else "ORDER_MESSAGES_UNMUTED",
+        {"by": admin.name or admin.phone},
+    )
+    db.commit()
+    db.refresh(order)
+    _enrich_order(order)
+    return order
+
+
+@router.post("/{order_id}/payment-reminder", response_model=ReminderSent)
+def send_payment_reminder(
+    order_id: int,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """
+    Ask this customer for the payment again, now.
+
+    The automatic chase goes out once, an hour after the order is placed, and
+    then never again — which is right for a machine but leaves the shop with
+    nothing to do but retype the message by hand. This is the same template
+    with the same pay link, sent because somebody decided to send it.
+
+    Reports what actually happened rather than what was attempted: the outbox
+    row is read back afterwards, so "muted", "no opt-in" and "Meta rejected
+    it" each come back as themselves. A reminder that did not go is not an
+    error to retry — it is something the admin needs to read and act on
+    differently, usually by picking up the phone.
+    """
+    from app.models.whatsapp_message import WhatsAppMessage, WhatsAppMessageStatus
+    from app.services.order_service import is_payable
+    from app.services.wa_reminders import send_payment_chase
+
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    # Guarded rather than merely discouraged in the UI: "we have not received
+    # your payment" sent to somebody who has paid is worse than sending
+    # nothing, and the button is one tap away from the Mark as Paid beside it.
+    #
+    # is_payable reads "this order has been settled and may consume
+    # ingredients" — paid, or a grandfathered cash-on-delivery row. Either way
+    # there is no payment outstanding to chase, so that is the case to refuse.
+    if is_payable(order):
+        raise HTTPException(
+            status_code=400,
+            detail="This order is not waiting on a payment, so there is nothing to remind them about.",
+        )
+
+    send_payment_chase(db, order, force=True)
+
+    row = (
+        db.query(WhatsAppMessage)
+        .filter(
+            WhatsAppMessage.order_id == order.id,
+            WhatsAppMessage.template_key == "order_payment_pending",
+        )
+        .order_by(WhatsAppMessage.id.desc())
+        .first()
+    )
+    if row is None:
+        # Nothing recorded the attempt, which should not happen; say so rather
+        # than report a success nobody can evidence.
+        return ReminderSent(sent=False, detail="The reminder was not recorded. Nothing was sent.")
+    if row.status == WhatsAppMessageStatus.SENT:
+        return ReminderSent(sent=True, detail="Payment reminder sent, with the pay link.")
+    if row.status == WhatsAppMessageStatus.SKIPPED:
+        return ReminderSent(sent=False, detail=f"Not sent — {row.last_error or 'no reason recorded'}.")
+    return ReminderSent(
+        sent=False,
+        detail=f"WhatsApp did not accept it — {(row.last_error or 'no reason recorded')[:160]}",
+    )
 
 
 @router.post("/{order_id}/assign-rider", response_model=OrderRead)

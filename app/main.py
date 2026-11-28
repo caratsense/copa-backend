@@ -88,6 +88,17 @@ async def lifespan(app: FastAPI):
             # the code before anyone ran the script would leave all of
             # them answering 500.
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS priority VARCHAR(16)",
+            # Per-order silence for the customer's automatic messages. Here for
+            # the same reason as priority above: Order.messages_muted is a
+            # mapped column, so every SELECT against orders names it, and the
+            # code reaching production before the column exists would answer
+            # 500 to every order query in the shop.
+            #
+            # NOT NULL DEFAULT FALSE rather than nullable: the question "is
+            # this order muted" has no third answer, and an existing order was
+            # never muted. Postgres fills the default in without rewriting the
+            # table, so this is safe on a live orders table.
+            "ALTER TABLE orders ADD COLUMN IF NOT EXISTS messages_muted BOOLEAN NOT NULL DEFAULT FALSE",
             # WhatsApp consent. Defaults to FALSE so existing rows are treated as
             # "no recorded opt-in" — we must not message them until they opt in.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_opt_in BOOLEAN NOT NULL DEFAULT FALSE",

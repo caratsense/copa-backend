@@ -215,6 +215,16 @@ def _send(db, order, template_key, recipient, params, event_type, role, allowed,
         pass
     elif not settings.WHATSAPP_ENABLED:
         reason = "WHATSAPP_ENABLED is false"
+    # Checked before the phone number and the opt-in, because a muted order is
+    # a decision somebody made rather than a problem to go and fix. Reporting
+    # it as "no phone number on record" would send whoever reads the outbox
+    # looking for a broken customer record that is perfectly fine.
+    #
+    # Customer messages only. The kitchen, the riders and the shop's own
+    # admins still hear about a muted order, because silencing the customer
+    # must not also silence the people who have to make their cake.
+    elif role == "customer" and order is not None and getattr(order, "messages_muted", False):
+        reason = "messages muted for this order"
     elif not recipient:
         reason = "no phone number on record"
     elif not allowed:

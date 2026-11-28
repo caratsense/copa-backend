@@ -822,6 +822,10 @@ class OrderRead(BaseModel):
     # is not something to show the customer, and "RUSH" on their order page
     # would read as a promise nobody made.
     priority: Optional[str] = None
+    # Also deliberately NOT on OrderTrackingRead. The customer of a muted
+    # order should see an ordinary order page; telling them the shop has
+    # stopped messaging them about it is both alarming and useless to them.
+    messages_muted: bool = False
     items: list[OrderItemRead] = []
     # Reference pictures, written instructions and voice notes left for whoever
     # is making this cake. Oldest first.
@@ -868,6 +872,23 @@ class PaymentUpdate(BaseModel):
 class PriorityUpdate(BaseModel):
     """How urgent this order is. None clears it back to ordinary."""
     priority: Optional[str] = None
+
+
+class MuteUpdate(BaseModel):
+    """Whether this order's automatic messages reach the customer."""
+    muted: bool
+
+
+class ReminderSent(BaseModel):
+    """
+    What came of asking for a payment reminder to be sent.
+
+    `sent` false is not an error — a customer with no opt-in, or an order
+    somebody has muted, is a reason the admin needs to read rather than a
+    failure to retry. `detail` is written to be shown as it is.
+    """
+    sent: bool
+    detail: str
 
 
 # ─── ORDER TRACKING (CUSTOMER VIEW) ──────────────────

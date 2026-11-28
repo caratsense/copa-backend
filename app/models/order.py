@@ -1,5 +1,5 @@
 import enum
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Enum, func
+from sqlalchemy import Boolean, Column, Integer, String, Float, DateTime, ForeignKey, Enum, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from app.db.base import Base
@@ -133,6 +133,19 @@ class Order(Base):
     # "RUSH" is the only other value the API accepts today; it is a plain
     # String rather than an Enum so adding a third never needs a migration.
     priority = Column(String(16), nullable=True)
+    # Stop this order's automatic messages reaching the customer.
+    #
+    # For the order that is being handled by voice, or the one placed twice by
+    # mistake, or the customer who has asked to be left alone about it: the
+    # shop keeps working the order exactly as before, and the customer simply
+    # hears nothing further about it.
+    #
+    # Deliberately narrow. It silences the customer's messages only — the
+    # admin, baker and rider notifications still go out, because muting an
+    # order must not also hide it from the people who have to make the cake.
+    # Nullable with a false default so every existing order is unmuted, which
+    # is the behaviour they already had.
+    messages_muted = Column(Boolean, nullable=False, server_default="false", default=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
