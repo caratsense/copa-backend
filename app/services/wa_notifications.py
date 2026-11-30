@@ -340,7 +340,8 @@ def notify_rider_assigned(db: Session, order: Order) -> None:
 
 
 def dispatch_notifications(db: Session, order: Order, new_status: str,
-                           rework: bool = False, previous: str | None = None):
+                           rework: bool = False, previous: str | None = None,
+                           reason: str | None = None):
     """
     Send WhatsApp notifications for a status change.
 
@@ -356,6 +357,10 @@ def dispatch_notifications(db: Session, order: Order, new_status: str,
     caller forgetting used to be harmless; now it would tell a customer their
     cake is being made at the moment it was sent back to be remade. A cake
     arriving here from AWAITING_APPROVAL is a redo whatever anybody passed.
+
+    `reason` is why, for the one transition where that is the whole message. A
+    failed delivery cannot be recorded without one, and "we could not deliver
+    it" with nothing after it is barely worth sending.
     """
     _enrich_order(order)
     items = _items_str(order)
@@ -474,6 +479,22 @@ def dispatch_notifications(db: Session, order: Order, new_status: str,
             for admin in _consenting_admins(db):
                 _send(db, order, "order_delivered_admin", admin.phone,
                       [str(order.id), order.customer_name or "Customer"],
+                      new_status, "admin", True)
+
+        # ─── DELIVERY_FAILED → customer + admin ────────
+        # Nobody was told at all before this branch existed. The rider marks
+        # the attempt failed, the order moves, the dashboard counts it — and
+        # the customer, sitting at home waiting for a cake, finds out only if
+        # they think to ask. The reason is required at the transition, so there
+        # is always one to pass on.
+        elif new_status == OrderStatus.DELIVERY_FAILED.value:
+            why = (reason or "").strip() or "We could not complete the delivery."
+            _send(db, order, "order_delivery_failed", customer_phone,
+                  [order.customer_name or "Customer", str(order.id), why],
+                  new_status, "customer", customer_ok)
+            for admin in _consenting_admins(db):
+                _send(db, order, "order_delivery_failed_admin", admin.phone,
+                      [str(order.id), order.customer_name or "Customer", why],
                       new_status, "admin", True)
 
         # ─── CANCELLED → customer + assigned staff ───

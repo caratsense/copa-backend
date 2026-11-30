@@ -512,3 +512,76 @@ def test_two_cakes_with_two_messages_say_which_is_which(client, db, wa_secret, s
     said = _payload(db, order.id, "baker_new_order")[2]
     assert "Chocolate Truffle" in said and "For Aarav" in said
     assert "Vanilla Sponge" in said and "For Meera" in said
+
+
+# ─── DELIVERY_FAILED → customer + admin ─────────────────────────
+# The customer template sat APPROVED at Meta for months with zero sends,
+# because dispatch had no DELIVERY_FAILED branch: a rider marking a failed
+# attempt told nobody, and the customer learned of it only by asking.
+
+
+def test_delivery_failed_tells_customer_and_admin(client, db, wa_secret, staffed):
+    order = make_order(db, staffed["customer"], OrderStatus.OUT_FOR_DELIVERY,
+                       staffed["rider"])
+
+    r = client.post(f"/orders/{order.id}/delivery-failed",
+                    json={"reason": "Nobody was at the address"},
+                    headers=auth(staffed["rider"]))
+    assert r.status_code == 200
+
+    keys = keys_sent(db, order.id)
+    assert "order_delivery_failed" in keys
+    assert "order_delivery_failed_admin" in keys
+
+
+def test_the_riders_reason_reaches_both_messages(client, db, wa_secret, staffed):
+    """The reason is the whole message; losing it sends "we failed" with no why."""
+    order = make_order(db, staffed["customer"], OrderStatus.OUT_FOR_DELIVERY,
+                       staffed["rider"])
+
+    client.post(f"/orders/{order.id}/delivery-failed",
+                json={"reason": "Nobody answered the door at Vivek Khand"},
+                headers=auth(staffed["rider"]))
+
+    rows = (db.query(WhatsAppMessage)
+              .filter(WhatsAppMessage.order_id == order.id,
+                      WhatsAppMessage.template_key.in_(
+                          ["order_delivery_failed", "order_delivery_failed_admin"]))
+              .all())
+    assert len(rows) == 2
+    for row in rows:
+        assert "Nobody answered the door at Vivek Khand" in list(row.payload)
+
+
+def test_a_muted_order_still_tells_the_admin_about_the_failure(
+        client, db, wa_secret, staffed):
+    """
+    Muting is for the customer's phone, not the shop's. A failed delivery on a
+    muted order is still a cake coming back to the kitchen.
+    """
+    order = make_order(db, staffed["customer"], OrderStatus.OUT_FOR_DELIVERY,
+                       staffed["rider"])
+    order.messages_muted = True
+    db.commit()
+
+    client.post(f"/orders/{order.id}/delivery-failed",
+                json={"reason": "Address does not exist"},
+                headers=auth(staffed["rider"]))
+
+    customer_row = (db.query(WhatsAppMessage)
+                      .filter_by(order_id=order.id,
+                                 template_key="order_delivery_failed").one())
+    assert customer_row.status == WhatsAppMessageStatus.SKIPPED
+    assert "muted" in (customer_row.last_error or "")
+    assert "order_delivery_failed_admin" in keys_sent(db, order.id)
+
+
+def test_a_blank_reason_is_refused_at_the_transition(client, db, wa_secret, staffed):
+    order = make_order(db, staffed["customer"], OrderStatus.OUT_FOR_DELIVERY,
+                       staffed["rider"])
+
+    r = client.post(f"/orders/{order.id}/delivery-failed",
+                    json={"reason": "   "}, headers=auth(staffed["rider"]))
+
+    assert r.status_code == 422
+    assert keys_sent(db, order.id) == set() or "order_delivery_failed" not in keys_sent(db, order.id)

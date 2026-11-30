@@ -601,6 +601,7 @@ def update_order_status(db: Session, order_id: int, data: StatusUpdate, rework: 
         dispatch_notifications(
             db, order, new_status.value, rework=rework,
             previous=current.value if hasattr(current, "value") else str(current),
+            reason=reason,
         )
     except Exception as e:
         import logging

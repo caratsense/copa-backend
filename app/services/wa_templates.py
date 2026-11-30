@@ -116,11 +116,22 @@ TEMPLATES: dict[str, Template] = {
         ),
         Template(
             key="admin_approval_needed",
-            default_name="admin_approval_needed",
+            # _v2 because the original was filed at Meta as MARKETING, and Meta
+            # refuses to change an approved template's category ("Cannot update
+            # an approved template category", 30 Nov 2026). A marketing template
+            # can be silenced by the recipient's marketing opt-out and costs
+            # more per send - wrong on both counts for an internal QC alert. So
+            # the same approved wording was resubmitted as UTILITY under this
+            # name; the old one still exists at Meta and can be deleted there.
+            default_name="admin_approval_needed_v2",
             recipient="admin",
             trigger="Baker finishes; order reaches AWAITING_APPROVAL (quality check)",
             variables=("order_id", "items", "total_amount"),
-            fallback="Order #{1} is baked and waiting for your approval.\n{2}\nRs {3}",
+            fallback=(
+                "Quality check required - order #{1}\n\nItems: {2}\nOrder"
+                " value: Rs {3}\n\nBaking is complete and awaiting your"
+                " approval."
+            ),
         ),
         # ── Self pickup ──
         # The collection half of the lifecycle. None of these existed, which is
@@ -223,6 +234,34 @@ TEMPLATES: dict[str, Template] = {
             trigger="Order reaches DELIVERED",
             variables=("order_id", "customer_name"),
             fallback="Order #{1} has been delivered to {2}.",
+        ),
+        # A delivery that was attempted and failed. The customer template was
+        # approved at Meta months ago and never sent once: dispatch had no
+        # DELIVERY_FAILED branch, so a rider marking a failure told nobody and
+        # the customer learned of it only by asking.
+        Template(
+            key="order_delivery_failed",
+            default_name="order_delivery_failed",
+            recipient="customer",
+            trigger="A rider attempted the delivery and could not complete it",
+            variables=("customer_name", "order_id", "reason"),
+            fallback=(
+                "Hi {1}, we tried to deliver order #{2} and could not complete"
+                " it.\n\n{3}\n\nReply here and we will arrange another"
+                " time — Cake O' Clock"
+            ),
+        ),
+        Template(
+            key="order_delivery_failed_admin",
+            default_name="order_delivery_failed_admin",
+            recipient="admin",
+            trigger="A rider attempted the delivery and could not complete it",
+            variables=("order_id", "customer_name", "reason"),
+            fallback=(
+                "Delivery failed — order #{1}\n\nCustomer: {2}"
+                "\nReason: {3}\n\nSend it out again or call them from the"
+                " order page."
+            ),
         ),
         Template(
             key="order_cancelled",
