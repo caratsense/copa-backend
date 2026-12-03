@@ -198,7 +198,7 @@ def _money(value) -> str:
 
 
 def _send(db, order, template_key, recipient, params, event_type, role, allowed,
-          skip_reason: str | None = None):
+          skip_reason: str | None = None, header_image: str | None = None):
     """
     One notification: skipped-with-reason, or attempted and recorded.
 
@@ -239,6 +239,7 @@ def _send(db, order, template_key, recipient, params, event_type, role, allowed,
         recipient_role=role,
         event_type=event_type,
         skip_reason=reason,
+        header_image=header_image,
     )
 
 
@@ -303,17 +304,94 @@ def notify_admin_proof_ready(db: Session, order: Order) -> None:
     they do not, this is the one that matters.
     """
     _enrich_order(order)
-    # proof_image is a /media path served by the API, not by the website, so
-    # it is the backend's origin that makes it openable from a phone.
+    # The photograph itself, as the message's image header. It used to be the
+    # URL printed in the body, which meant tapping a link and waiting for a
+    # browser to show a cake that could have been in the chat. Converted on
+    # the way out because the camera may have produced something larger than
+    # Meta will carry; see wa_media.
+    from app.services.wa_media import jpeg_for_whatsapp
+
+    # Not converted when nothing will be sent: preparing a picture reads a file
+    # and may fetch one, and there is no sense paying for that to then skip the
+    # message. It also keeps the test suite off the network.
+    enabled = bool(settings.WHATSAPP_ENABLED)
+    photo = jpeg_for_whatsapp(order.proof_image) if enabled else None
+
+    # Degrade to the link, never to silence. An unreadable file or a camera
+    # format Pillow does not know must not cost the message: "a cake is waiting
+    # to be approved" is the point of it, and the picture is how that is best
+    # delivered rather than the reason to deliver it.
     base = (settings.BACKEND_BASE_URL or "").rstrip("/")
-    photo = f"{base}{order.proof_image}" if (order.proof_image and base) else (order.proof_image or "")
+    link = f"{base}{order.proof_image}" if (order.proof_image and base) else ""
+
     for admin in _consenting_admins(db):
-        _send(
-            db, order, "admin_proof_ready", admin.phone,
-            [str(order.id), _items_str(order), photo],
-            "BAKE_PROOF_UPLOADED", "admin",
-            bool(admin.phone),
-        )
+        if photo:
+            _send(
+                db, order, "admin_proof_ready", admin.phone,
+                [str(order.id), _items_str(order)],
+                "BAKE_PROOF_UPLOADED", "admin", bool(admin.phone),
+                header_image=photo,
+            )
+        else:
+            _send(
+                db, order, "admin_proof_ready_link", admin.phone,
+                [str(order.id), _items_str(order), link],
+                "BAKE_PROOF_UPLOADED", "admin", bool(admin.phone),
+            )
+
+
+# At most this many cakes on one order get their pictures sent. Sixteen of the
+# seventeen orders placed so far have a single cake on them and the other has
+# three, so this is a guard against a future trolley-load rather than a limit
+# anybody is expected to meet.
+PHOTO_PRODUCT_LIMIT = 2
+
+
+def notify_admins_order_photos(db: Session, order: Order) -> None:
+    """
+    Send the shop the pictures of the cakes on a new order.
+
+    Shriya asked for the order to arrive with the outside and the inside
+    photograph, so whoever bakes it can see what they are making rather than
+    reading a product name and remembering. Both pictures already existed -
+    the decorated cake, and the cake cut open with a slice lifted out, shot
+    for the October set - but only the website had ever been able to find
+    them: the mapping is a table in the frontend and products.image_url is
+    empty for all 64 products. app/services/product_photos.py is that table,
+    copied here, which is what lets this function exist at all.
+
+    One picture per message, because a WhatsApp template header holds one.
+    A cake with no photograph on file is skipped silently: 27 of the 64
+    products have none, and an order for one of those is not a fault.
+    """
+    from app.services.product_photos import for_product
+    from app.services.wa_media import jpeg_for_whatsapp
+
+    admins = _consenting_admins(db)
+    if not admins or not settings.WHATSAPP_ENABLED:
+        return
+
+    seen: set[str] = set()
+    for item in (order.items or []):
+        name = (item.product.name if item.product else "") or ""
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if len(seen) > PHOTO_PRODUCT_LIMIT:
+            break
+
+        outside, inside = for_product(name)
+        for view, source in (("outside", outside), ("inside - cut open", inside)):
+            picture = jpeg_for_whatsapp(source)
+            if not picture:
+                continue
+            for admin in admins:
+                _send(
+                    db, order, "admin_order_photo", admin.phone,
+                    [str(order.id), name, view],
+                    "ORDER_PHOTO", "admin", bool(admin.phone),
+                    header_image=picture,
+                )
 
 
 def notify_rider_assigned(db: Session, order: Order) -> None:
@@ -388,6 +466,8 @@ def dispatch_notifications(db: Session, order: Order, new_status: str,
                       [str(order.id), f"{order.customer_name or 'Customer'} ({customer_phone})",
                        items, _money(order.total_price), delivery],
                       new_status, "admin", True)
+            # ...and then the cake itself, one picture per message.
+            notify_admins_order_photos(db, order)
 
         # ─── ASSIGNED → baker ────────────────────────
         elif new_status == OrderStatus.ASSIGNED.value:

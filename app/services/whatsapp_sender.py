@@ -358,7 +358,23 @@ def _body_component(params) -> list[dict]:
     }]
 
 
-def send_template(to: str, template_name: str, params: list[str]) -> dict | None:
+def _header_image_component(url: str) -> list[dict]:
+    """
+    The picture that sits above a template's text.
+
+    A link rather than an uploaded media id: Meta fetches it when the message
+    is sent, which costs a moment but means nothing has to be uploaded and
+    tracked beforehand. See app/services/wa_media.py for what it is handed -
+    a JPEG under Meta's size limit, served from /media.
+    """
+    return [{
+        "type": "header",
+        "parameters": [{"type": "image", "image": {"link": url}}],
+    }]
+
+
+def send_template(to: str, template_name: str, params: list[str],
+                  header_image: str | None = None) -> dict | None:
     """
     Send a pre-approved template message (works anytime, no 24hr restriction).
 
@@ -375,6 +391,10 @@ def send_template(to: str, template_name: str, params: list[str]) -> dict | None
     """
     to = _normalise(to)
     components = _body_component(params)
+    if header_image:
+        # Header first: it is what Meta shows above the text, and the order of
+        # components is how the message is assembled.
+        components = _header_image_component(header_image) + components
     result = _send({
         "messaging_product": "whatsapp",
         "to": to,
@@ -395,13 +415,23 @@ def send_template(to: str, template_name: str, params: list[str]) -> dict | None
             logger.warning("[WA] Template %s refused (%s) - sending plain text instead",
                            template_name,
                            str(result.get("error", {}).get("code", "?")))
+            # A refused template that was carrying a photograph falls back to
+            # the photograph with the text as its caption, rather than to text
+            # that mentions a picture nobody can see. Both routes need the
+            # recipient to have written to the shop in the last 24 hours, so
+            # neither is a fix - but one of them still shows them the cake.
+            if header_image:
+                sent = send_image(to, header_image, caption=text)
+                if sent is not None and "error" not in sent:
+                    return sent
             return send_text(to, text)
         logger.error("[WA] Template %s refused and has no plain-text fallback: %s",
                      template_name, str(result.get("error"))[:160])
     return result
 
 
-def send_template_raw(to: str, template_name: str, language: str, params: list) -> dict | None:
+def send_template_raw(to: str, template_name: str, language: str, params: list,
+                      header_image: str | None = None) -> dict | None:
     """
     Send a template by its exact Meta name and language.
 
@@ -410,6 +440,8 @@ def send_template_raw(to: str, template_name: str, language: str, params: list) 
     """
     to = _normalise(to)
     components = _body_component(params)
+    if header_image:
+        components = _header_image_component(header_image) + components
     return _send({
         "messaging_product": "whatsapp",
         "to": to,

@@ -43,6 +43,11 @@ class Template:
     trigger: str            # what causes it to send
     variables: tuple = field(default=())   # ordered body placeholders {{1}}..{{n}}
 
+    # Whether this template's approved shape has an IMAGE header. The
+    # sender needs a picture for it, and Meta refuses the send without
+    # one, so it is declared here rather than inferred at the call site.
+    header_image: bool = False
+
     # What to send as a plain message when Meta refuses the template.
     #
     # Six of these have been failing since they were written, with
@@ -179,12 +184,49 @@ TEMPLATES: dict[str, Template] = {
         ),
         Template(
             key="admin_proof_ready",
-            default_name="admin_proof_ready",
+            # _v2 carries the photograph as the message's image header instead
+            # of printing its URL in the text. The first version had sent
+            # exactly nothing - six attempts, all refused with 132001 because
+            # nobody had created it at Meta - so Shriya had never once received
+            # a picture of a finished cake, only the promise of a link.
+            default_name="admin_proof_ready_v2",
             recipient="admin",
             trigger="Baker photographs the finished cake; the photo is waiting to be checked",
+            variables=("order_id", "items"),
+            header_image=True,
+            fallback=(
+                "Order #{1} has a finished photo waiting for approval.\n{2}"
+                "\nOpen the order to approve it, or send it back to be redone."
+            ),
+        ),
+        # The same message without the picture, for when the photograph cannot
+        # be prepared - an unreadable file, a camera format Pillow does not
+        # know. This is the original text template, still approved, carrying
+        # the URL as it always did. Shriya being told late and having to tap a
+        # link is a poor outcome; not being told at all is the one being fixed.
+        Template(
+            key="admin_proof_ready_link",
+            default_name="admin_proof_ready",
+            recipient="admin",
+            trigger="A finished photo is waiting but could not be prepared as a picture",
             variables=("order_id", "items", "photo_url"),
             fallback=(
                 "Order #{1} has a finished photo waiting for approval.\n{2}\n{3}"
+            ),
+        ),
+        # The cake as the shop photographed it, outside and in, sent with a new
+        # order so whoever bakes it can see what they are making. One picture
+        # per message, because a template header holds one.
+        Template(
+            key="admin_order_photo",
+            default_name="admin_order_photo",
+            recipient="admin",
+            trigger="A new order is confirmed, once per photograph of each cake on it",
+            variables=("order_id", "product_name", "view"),
+            header_image=True,
+            fallback=(
+                "New order #{1}. The picture above is {2}, {3}. Sent so"
+                " whoever bakes it can see what the cake should look like."
             ),
         ),
         Template(

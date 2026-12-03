@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     # webhooks. Without it, anyone who knows the webhook URL can forge messages
     # (including staff/admin commands). Find it in Meta App Dashboard → Settings → Basic.
     WHATSAPP_APP_SECRET: str = ""
+    # The Meta app this shop's WhatsApp sits under. Not a secret - it is in
+    # every webhook URL - and needed to upload the sample picture an image
+    # template cannot be submitted without. Confirmed 1930857277594412.
+    WHATSAPP_APP_ID: str = ""
     # Must match the language your templates were APPROVED under in WhatsApp
     # Manager. A mismatch (e.g. "en" here vs "en_US" there) fails every send
     # with error 132001.

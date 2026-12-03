@@ -14,3 +14,4 @@ python-multipart==0.0.20
 aiofiles==24.1.0
 websockets==14.1
 slowapi==0.1.9
+Pillow==12.3.0

@@ -45,6 +45,7 @@ def queue_and_send(
     recipient_role: Optional[str] = None,
     event_type: str = "",
     skip_reason: Optional[str] = None,
+    header_image: Optional[str] = None,
 ) -> WhatsAppMessage:
     """
     Record the intent, then try to send it.
@@ -62,6 +63,7 @@ def queue_and_send(
         template_key=template_key,
         template_name=template.meta_name,
         payload=[str(p) for p in params],
+        header_media_url=header_image,
         status=WhatsAppMessageStatus.PENDING,
         attempts=0,
     )
@@ -121,6 +123,7 @@ def _attempt(db: Session, row: WhatsAppMessage) -> bool:
             template_name=row.template_name,
             language=wa_templates.get(row.template_key).language,
             params=row.payload or [],
+            header_image=row.header_media_url,
         )
     except Exception as e:                      # noqa: BLE001 — best effort by design
         row.status = WhatsAppMessageStatus.FAILED

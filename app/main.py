@@ -128,6 +128,9 @@ async def lifespan(app: FastAPI):
             # Product.min_weight_kg is a mapped column, so it has to exist
             # before the code that names it reaches production.
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS min_weight_kg DOUBLE PRECISION",
+            # The picture an image template carries, recorded so the outbox
+            # can replay a failed send with it; Meta refuses one without.
+            "ALTER TABLE whatsapp_messages ADD COLUMN IF NOT EXISTS header_media_url VARCHAR",
             "ALTER TABLE extras ADD COLUMN IF NOT EXISTS stock INTEGER",
             "ALTER TABLE extras ADD COLUMN IF NOT EXISTS sold_out BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE addon_rules ADD COLUMN IF NOT EXISTS sold_out BOOLEAN NOT NULL DEFAULT FALSE",

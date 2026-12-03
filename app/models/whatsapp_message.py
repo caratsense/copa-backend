@@ -38,6 +38,10 @@ class WhatsAppMessage(Base):
     template_key = Column(String, nullable=False)       # internal key from wa_templates
     template_name = Column(String, nullable=True)       # the Meta name actually used
     payload = Column(JSONB, default=list)               # ordered body parameters
+    # The picture above the text, for the templates that carry one. Recorded
+    # because the outbox replays a failed send from this row: without it a
+    # retry would resend an image template with no image, which Meta refuses.
+    header_media_url = Column(String, nullable=True)
 
     status = Column(
         Enum(WhatsAppMessageStatus),

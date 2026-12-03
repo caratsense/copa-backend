@@ -71,6 +71,8 @@ EXAMPLES: dict[str, list[str]] = {
     "reason": "Nobody was at the address",
     "baker_name": "Bina",
     "status": "In the kitchen",
+    "product_name": "Belgian Chocolate Cake",
+    "view": "inside - cut open",
 }
 
 
@@ -89,18 +91,89 @@ def body_text(fallback: str) -> str:
     return out.strip()
 
 
-def payload_for(key: str) -> dict:
+# A real cake, for the sample picture Meta wants before it will review an
+# image template. Any JPEG would pass review; a cake makes the reviewer's job
+# obvious and matches what the template will actually carry.
+# Deliberately one of the JPEGs the site already serves rather than the WebP
+# set: then this script needs no image library, and can be run from the
+# deployed container before the release that adds one.
+SAMPLE_PICTURE = "/blueberrylemoncurdcake.jpeg"
+
+
+def sample_jpeg_bytes() -> bytes:
+    """
+    The sample picture as JPEG bytes.
+
+    Fetched from the website. Converted only if it has to be: Meta accepts
+    JPEG and PNG, so a source that is already one is sent as it stands and
+    this script stays runnable without an image library.
+    """
+    s = get_settings()
+    url = (s.PUBLIC_SITE_URL or "").rstrip("/") + SAMPLE_PICTURE
+    raw = httpx.get(url, timeout=30, follow_redirects=True)
+    raw.raise_for_status()
+    if raw.headers.get("content-type", "").lower() in ("image/jpeg", "image/png"):
+        return raw.content
+
+    import io as _io
+
+    from PIL import Image
+
+    picture = Image.open(_io.BytesIO(raw.content)).convert("RGB")
+    picture.thumbnail((1600, 1600), Image.LANCZOS)
+    buffer = _io.BytesIO()
+    picture.save(buffer, format="JPEG", quality=85, optimize=True)
+    return buffer.getvalue()
+
+
+def header_handle(token: str, version: str, app_id: str) -> str:
+    """
+    Upload the sample picture and return the handle that identifies it.
+
+    An image template cannot be submitted with a plain URL as its example:
+    Meta wants the file itself, through the resumable upload API, and gives
+    back a handle to quote in the template. Two calls - open a session, then
+    send the bytes. Note the OAuth scheme on the second: a Bearer header is
+    refused there, which is the one trap in this.
+    """
+    data = sample_jpeg_bytes()
+
+    opened = httpx.post(
+        f"https://graph.facebook.com/{version}/{app_id}/uploads",
+        params={"file_length": len(data), "file_type": "image/jpeg"},
+        headers={"Authorization": f"Bearer {token}"}, timeout=30,
+    )
+    opened.raise_for_status()
+    session = opened.json()["id"]
+
+    sent = httpx.post(
+        f"https://graph.facebook.com/{version}/{session}",
+        headers={"Authorization": f"OAuth {token}", "file_offset": "0"},
+        content=data, timeout=60,
+    )
+    sent.raise_for_status()
+    return sent.json()["h"]
+
+
+def payload_for(key: str, handle: str | None = None) -> dict:
     t = resolve(key)
     text = body_text(t.fallback or "")
     examples = [EXAMPLES.get(v, v.replace("_", " ").title()) for v in t.variables]
     body: dict = {"type": "BODY", "text": text}
     if t.variables:
         body["example"] = {"body_text": [examples]}
+    components: list[dict] = []
+    if getattr(t, "header_image", False):
+        if not handle:
+            raise SystemExit(f"{key} has an image header but no sample was uploaded")
+        components.append({"type": "HEADER", "format": "IMAGE",
+                           "example": {"header_handle": [handle]}})
+    components.append(body)
     return {
         "name": t.meta_name,
         "language": get_settings().WHATSAPP_TEMPLATE_LANG,
         "category": CATEGORY,
-        "components": [body],
+        "components": components,
     }
 
 
@@ -184,9 +257,21 @@ def main() -> int:
         return 0
 
     print(f"\n{len(missing)} to create: {', '.join(missing)}")
+    # One upload serves every image template in this run.
+    handle = None
+    if any(getattr(resolve(k), "header_image", False) for k in missing):
+        app_id = (s.WHATSAPP_APP_ID or "").strip()
+        if not app_id:
+            print()
+            print("  WHATSAPP_APP_ID is not set, and an image template cannot be")
+            print("  submitted without uploading a sample picture through the app.")
+            return 2
+        handle = header_handle(token, version, app_id) if args.apply else "DRY_RUN_HANDLE"
+        print("  sample picture prepared for the image template(s)")
+
     failures = 0
     for key in missing:
-        body = payload_for(key)
+        body = payload_for(key, handle)
         print("\n" + "=" * 66)
         print(json.dumps(body, indent=2, ensure_ascii=False))
         if not args.apply:
