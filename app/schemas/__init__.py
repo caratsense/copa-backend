@@ -855,6 +855,101 @@ class OrderRead(BaseModel):
         data["payment_status"] = order.payment_status.value if hasattr(order.payment_status, 'value') else order.payment_status
         return cls(**data)
 
+def _extras_without_prices(value):
+    """
+    An order's extras snapshot with the money taken out.
+
+    Stored as [{"id", "name", "price"}]. Anything that is not a list of dicts
+    is handed back untouched for the schema itself to reject — a validator is
+    the wrong place to decide that the shape is wrong.
+    """
+    if not isinstance(value, list):
+        return value
+    out = []
+    for extra in value:
+        if isinstance(extra, dict):
+            out.append({k: v for k, v in extra.items() if k in ("id", "name", "quantity")})
+        else:
+            out.append(extra)
+    return out
+
+
+KitchenExtras = Annotated[list[dict], BeforeValidator(_extras_without_prices)]
+
+
+class OrderItemBakerRead(BaseModel):
+    """One cake as the kitchen needs it: no price, no breakdown."""
+    id: int
+    product_id: int
+    product_name: Optional[str] = None
+    product_image: Optional[str] = None
+    quantity: int
+    # Size, flavour, design, add-ons, the message to pipe on, and the URL of
+    # the customer's reference picture. No money has ever been in here - the
+    # pricing engine reads this, it does not write to it.
+    customization: dict
+
+    class Config:
+        from_attributes = True
+
+
+class OrderBakerRead(BaseModel):
+    """
+    An order as whoever bakes it should see it.
+
+    Every money field of OrderRead is absent rather than zeroed: a baker's
+    screen has no business carrying the total, the discount, the coupon or the
+    per-line price, and the kitchen's copy of an order used to be the full
+    admin payload with the prices simply not drawn. Anybody reading the
+    network tab, or writing the next screen off this endpoint, got them.
+
+    Absent and not blanked, deliberately. A `total_price: 0.0` is a number
+    that can be rendered, summed and believed; a field that is not there
+    cannot be shown by accident.
+
+    What stays is what the cake needs: who it is for, when it has to be off
+    the bench, what to make, what was asked for in writing, and the pictures.
+    `payment_status` stays too - it is a workflow state the pipeline gates on,
+    not an amount - and so does the customer's name and phone, because the
+    person making a wedding cake sometimes has to ring them.
+    """
+    id: int
+    user_id: int
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
+    status: str
+    fulfilment: str = "DELIVERY"
+    delivery_address: Optional[str] = None
+    delivery_time: Optional[datetime] = None
+    # The kitchen's own deadline — delivery time minus the run to the door.
+    ready_by: Optional[datetime] = None
+    payment_status: str
+    proof_image: Optional[str] = None
+    proof_verified_at: Optional[datetime] = None
+    assigned_baker_id: Optional[int] = None
+    baker_name: Optional[str] = None
+    notes: Optional[str] = None
+    priority: Optional[str] = None
+    # Name and quantity only. The stored snapshot is {"id", "name", "price"} —
+    # the baker needs to know a candle goes in the box, not what it sold for.
+    # A dict is not filtered the way a declared field is, so the price has to
+    # be taken out on the way through.
+    extras: KitchenExtras = Field(default_factory=list)
+    items: list[OrderItemBakerRead] = []
+    # The reference pictures, written instructions and voice notes. This is
+    # half the point of the screen.
+    attachments: list[OrderAttachmentRead] = []
+    created_at: datetime
+    updated_at: datetime
+
+    # Read straight off the ORM order, like OrderRead. customer_name,
+    # customer_phone, baker_name and ready_by are not columns — they are the
+    # dynamic attributes _enrich_order hangs on the order, so any route using
+    # this schema has to call it first, exactly as the OrderRead routes do.
+    class Config:
+        from_attributes = True
+
+
 class StatusUpdate(BaseModel):
     status: str
     # Why, for transitions where "what happened" is the useful part - a failed

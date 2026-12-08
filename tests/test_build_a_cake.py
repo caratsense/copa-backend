@@ -28,6 +28,12 @@ from app.schemas import ItemCustomization, OrderCreate, OrderItemCreate
 from app.services.order_service import create_order
 from app.services.pricing_engine import calculate_item_price
 
+# A syntactically valid staged-reference URL: /media/ref_<24 hex>_<8 hex>.jpg,
+# the shape app.core.uploads writes and the order schema accepts. No file sits
+# behind it, which is deliberate — these tests are about price and weight, and
+# a reference with no picture still places the order.
+A_REFERENCE_URL = "/media/ref_" + "a" * 24 + "_" + "b" * 8 + ".jpg"
+
 from tests.conftest import auth, make_user
 
 from fastapi import HTTPException
@@ -242,9 +248,15 @@ def test_the_quoted_price_is_what_the_order_charges(client, db, builder):
         "customization": {"size": "3.5kg", "flavor": "Vanilla Mango"}}).json()
 
     user = make_user(db, "Priya", UserRole.CUSTOMER, phone="+919222222222")
+    # A built cake needs a design reference to be orderable at all, so this
+    # pricing test has to carry one. The file behind it does not have to
+    # exist — a reference whose picture has gone still places the order, it
+    # just leaves the kitchen a note — and pricing does not read it either way.
     order = create_order(db, OrderCreate(user_id=user.id, items=[
         OrderItemCreate(product_id=product.id, quantity=1,
-                        customization=ItemCustomization(size="3.5kg", flavor="Vanilla Mango"))]))
+                        customization=ItemCustomization(
+                            size="3.5kg", flavor="Vanilla Mango",
+                            reference_url=A_REFERENCE_URL))]))
 
     assert order.subtotal == quote["total"] == 7000.0
 

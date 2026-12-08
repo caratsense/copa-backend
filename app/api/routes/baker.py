@@ -14,7 +14,7 @@ from app.db import get_db
 from app.models.user import User, UserRole
 from app.models.order import Order, OrderStatus
 from app.core.auth import require_role, get_current_user
-from app.schemas import OrderRead, StatusUpdate, DutyToggle, TransferRequest
+from app.schemas import OrderBakerRead, StatusUpdate, DutyToggle, TransferRequest
 from app.services.order_service import update_order_status, _enrich_order
 from app.services.event_service import emit_event
 from app.services.assignment_engine import transfer_order_baker
@@ -23,7 +23,7 @@ from app.services.attendance import clock_in, clock_out, hours_today, open_shift
 router = APIRouter(prefix="/baker", tags=["Baker"])
 
 
-@router.get("/my-queue", response_model=list[OrderRead])
+@router.get("/my-queue", response_model=list[OrderBakerRead])
 def baker_queue(
     user: User = Depends(require_role(UserRole.BAKER, UserRole.ADMIN)),
     db: Session = Depends(get_db),
@@ -47,7 +47,50 @@ def baker_queue(
     return orders
 
 
-@router.get("/completed", response_model=list[OrderRead])
+#: The statuses a cake is in while the kitchen still has work to do on it.
+#: Shared by the personal queue and the board so the two cannot drift.
+KITCHEN_STATUSES = (
+    OrderStatus.ASSIGNED,
+    OrderStatus.IN_PRODUCTION,
+    OrderStatus.QC,
+)
+
+
+@router.get("/kitchen-board", response_model=list[OrderBakerRead])
+def kitchen_board(
+    user: User = Depends(require_role(UserRole.BAKER, UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+):
+    """
+    Every cake the kitchen currently owes, whoever it is assigned to.
+
+    This is what goes on the screen on the kitchen wall, and it is deliberately
+    not /my-queue. A queue filtered to one baker is the right thing on a phone
+    and the wrong thing on a shared display: a television showing one person's
+    work is blank for everybody else, and blank entirely when nothing has been
+    assigned yet - which is the shop's normal state early in the morning and
+    its permanent state while there is no baker account at all.
+
+    Orders with no baker yet are included for the same reason. An unassigned
+    cake is still a cake due at four o'clock, and leaving it off the board
+    until the assignment engine gets to it hides exactly the work somebody
+    needs to pick up.
+
+    Soonest deadline first, so the top of the screen is always what is next.
+    Money is absent: see OrderBakerRead.
+    """
+    orders = (
+        db.query(Order)
+        .filter(Order.status.in_(KITCHEN_STATUSES))
+        .order_by(Order.delivery_time.asc().nullslast(), Order.created_at.asc())
+        .all()
+    )
+    for o in orders:
+        _enrich_order(o)
+    return orders
+
+
+@router.get("/completed", response_model=list[OrderBakerRead])
 def baker_completed(
     skip: int = 0,
     limit: int = 20,
@@ -67,7 +110,7 @@ def baker_completed(
     )
 
 
-@router.post("/orders/{order_id}/start-baking", response_model=OrderRead)
+@router.post("/orders/{order_id}/start-baking", response_model=OrderBakerRead)
 def start_baking(
     order_id: int,
     user: User = Depends(require_role(UserRole.BAKER, UserRole.ADMIN)),
@@ -90,7 +133,7 @@ def start_baking(
     return update_order_status(db, order_id, StatusUpdate(status="IN_PRODUCTION"))
 
 
-@router.post("/orders/{order_id}/baking-done", response_model=OrderRead)
+@router.post("/orders/{order_id}/baking-done", response_model=OrderBakerRead)
 def baking_done(
     order_id: int,
     user: User = Depends(require_role(UserRole.BAKER, UserRole.ADMIN)),
@@ -139,7 +182,7 @@ def toggle_duty(
     }
 
 
-@router.post("/orders/{order_id}/transfer", response_model=OrderRead)
+@router.post("/orders/{order_id}/transfer", response_model=OrderBakerRead)
 def transfer(
     order_id: int,
     data: TransferRequest,

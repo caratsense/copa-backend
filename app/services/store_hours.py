@@ -177,7 +177,26 @@ def get_next_available_time(db: Session) -> datetime:
 # move a past time to the next available slot, so "today, 2 PM" chosen at 6 PM
 # became an order confirmed for a time the customer never picked — after the
 # checkout page had shown them 2 PM.
-MIN_LEAD_HOURS = 5
+# Two figures, because the two things are not the same job. A cake off the
+# menu is a recipe the kitchen bakes every week. A cake from the builder is
+# designed from the customer's reference picture, which is a conversation
+# before it is an oven.
+#
+# Set Dec 2026, replacing a single five-hour figure that was too long for a
+# menu cake and too short for a built one.
+MENU_MIN_LEAD_HOURS = 3
+CUSTOM_MIN_LEAD_HOURS = 6
+
+# And a built cake for today has to be ordered in the morning. Six hours from
+# 4 PM is a cake being decorated at ten at night: the hours exist on paper,
+# the staff do not. Past this, the earliest a built cake can be had is
+# tomorrow, whatever the six-hour floor would allow.
+CUSTOM_SAME_DAY_CUTOFF = time(13, 0)
+
+# The old name, kept pointing at the menu figure. Callers that do not know
+# what is in the cart - the slot list, the bot, the settings endpoint - are
+# all selling cakes off the menu, which is what they were getting before.
+MIN_LEAD_HOURS = MENU_MIN_LEAD_HOURS
 
 # ── Two switches the shop can throw ───────────────────────────────────────
 #
@@ -240,44 +259,101 @@ def rush_is_sellable(db: Session, cost: float) -> bool:
     return not same_day_blocked(db, datetime.now(IST).date())
 
 
+def _clock_label(t: time) -> str:
+    """
+    "1 PM", "10:30 AM" - written out rather than strftime'd.
+
+    strftime's no-pad hour is %-I on Linux and %#I on Windows, and the wrong
+    one does not fall back, it raises. The container is Linux and the tests
+    run on Windows, so neither spelling is safe to put in a message.
+    """
+    hour = t.hour % 12 or 12
+    suffix = "AM" if t.hour < 12 else "PM"
+    return f"{hour}:{t.minute:02d} {suffix}" if t.minute else f"{hour} {suffix}"
+
+
+def _tomorrow_opening(db: Session | None, base: datetime) -> datetime:
+    """When the shop next opens after `base`'s day, in IST."""
+    if db is not None:
+        opens, _ = _get_hours(db)
+    else:
+        try:
+            opens = time.fromisoformat(DEFAULT_OPEN)
+        except ValueError:
+            opens = time(8, 0)
+    return datetime.combine(base.date() + timedelta(days=1), opens, tzinfo=IST)
+
+
 def earliest_delivery_time(now: datetime | None = None,
-                           db: Session | None = None) -> datetime:
+                           db: Session | None = None,
+                           custom: bool = False) -> datetime:
     """
     The soonest a customer may ask for, in IST.
 
     `db` is optional so that the callers which only know the clock keep
     working; pass it wherever the answer has to respect the shop's switches,
     which is everywhere a customer is shown or sold a time.
+
+    `custom` is for a cake from the builder rather than off the menu: a longer
+    floor, and no same-day at all once the cutoff has passed. It defaults to
+    the menu rule because every caller that cannot see the cart is selling off
+    the menu.
     """
     base = (now or datetime.now(IST)).astimezone(IST)
-    floor = base + timedelta(hours=MIN_LEAD_HOURS)
+    hours = CUSTOM_MIN_LEAD_HOURS if custom else MENU_MIN_LEAD_HOURS
+    floor = base + timedelta(hours=hours)
+
+    # Ordered too late in the day for a built cake today. Pushed to the
+    # opening rather than to "tomorrow 00:00", which is not a time anybody
+    # can collect a cake.
+    if custom and base.time() >= CUSTOM_SAME_DAY_CUTOFF:
+        floor = max(floor, _tomorrow_opening(db, base))
 
     if db is not None and same_day_blocked(db, base.date()):
-        opens, _ = _get_hours(db)
-        tomorrow = datetime.combine(base.date() + timedelta(days=1), opens, tzinfo=IST)
-        return max(floor, tomorrow)
+        return max(floor, _tomorrow_opening(db, base))
     return floor
 
 
 def check_delivery_lead_time(requested: datetime | None,
-                             db: Session | None = None) -> None:
-    """Refuse a delivery time the kitchen cannot meet."""
+                             db: Session | None = None,
+                             custom: bool = False) -> None:
+    """
+    Refuse a delivery time the kitchen cannot meet.
+
+    `custom` says the order contains a cake from the builder, which the
+    caller knows and this module cannot: see order_service.create_order.
+    """
     if requested is None:
         return
     moment = requested if requested.tzinfo else requested.replace(tzinfo=IST)
     moment = moment.astimezone(IST)
-    if moment < earliest_delivery_time(db=db):
-        now = datetime.now(IST)
+    now = datetime.now(IST)
+    if moment < earliest_delivery_time(now=now, db=db, custom=custom):
         if db is not None and same_day_blocked(db, now.date()) and moment.date() <= now.date():
             raise HTTPException(
                 status_code=422,
                 detail=("We are fully booked today. The earliest we can have "
                         "your cake ready is tomorrow."),
             )
+        # Said separately, because the two refusals have different answers.
+        # "Choose a later time" is wrong advice after the cutoff - no time
+        # later today will work - and sending someone back to the slot picker
+        # to discover that one slot at a time is how an order gets abandoned.
+        if custom and moment.date() <= now.date() and now.time() >= CUSTOM_SAME_DAY_CUTOFF:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "A cake designed from your own picture has to be ordered "
+                    f"before {_clock_label(CUSTOM_SAME_DAY_CUTOFF)} to be "
+                    "ready the same day. Please choose tomorrow or later."
+                ),
+            )
+        hours = CUSTOM_MIN_LEAD_HOURS if custom else MENU_MIN_LEAD_HOURS
+        what = "design and bake" if custom else "bake and decorate"
         raise HTTPException(
             status_code=422,
             detail=(
-                f"We need about {MIN_LEAD_HOURS} hours to bake and decorate. "
+                f"We need about {hours} hours to {what} this. "
                 "Please choose a later delivery time."
             ),
         )

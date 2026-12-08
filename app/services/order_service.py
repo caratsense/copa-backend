@@ -173,7 +173,23 @@ def create_order(db: Session, data: OrderCreate) -> Order:
     #
     # tests/test_pickup_only.py pins this on purpose. If it starts failing,
     # the gate has slipped back into the service.
-    check_delivery_lead_time(data.delivery_time, db)
+    # How much notice this order needs depends on what is in it: a cake from
+    # the builder is designed from the customer's picture and takes longer
+    # than one off the menu, and after the early-afternoon cutoff it cannot be
+    # done today at all. store_hours cannot see the cart, so the answer is
+    # worked out here and passed in.
+    #
+    # One query for the whole cart rather than a lookup per line: the items
+    # are each loaded again below anyway, and this has to run before the order
+    # row exists.
+    has_custom = False
+    item_ids = [i.product_id for i in data.items]
+    if item_ids:
+        has_custom = any(
+            p.is_pricing_row
+            for p in db.query(Product).filter(Product.id.in_(item_ids)).all()
+        )
+    check_delivery_lead_time(data.delivery_time, db, custom=has_custom)
 
     schedule = schedule_order_delivery(db, data.delivery_time)
 
@@ -225,6 +241,36 @@ def create_order(db: Session, data: OrderCreate) -> Order:
             raise HTTPException(status_code=404, detail=f"Product {item_data.product_id} not found")
         if not product.is_available:
             raise HTTPException(status_code=400, detail=f"Product '{product.name}' is currently unavailable")
+
+        # A built cake needs a picture of what it should look like.
+        #
+        # Required since Dec 2026: a custom cake made from a written
+        # description alone came out wrong too often. The Build a Cake page
+        # refuses to add one to the cart without a reference, but the page is
+        # not the rule - a stale tab, a replayed cart or anything posting
+        # straight at this endpoint would otherwise slip through - so the
+        # condition is enforced where the order is actually made.
+        #
+        # Scoped to pricing rows, which are the builder's sponges and nothing
+        # else. Cakes off the menu are photographed already and must keep
+        # ordering without one.
+        #
+        # The test is "did they give us a reference", NOT "is the file still
+        # on disk" - and the difference matters enough to spell out, because
+        # tightening this into a file check would undo a lesson paid for in a
+        # real lost sale. See _attach_design_reference: a reference whose file
+        # has gone leaves a note for the kitchen and lets the order through.
+        # The customer did their part; refusing them for our missing file
+        # punishes the wrong person, and they have no way to fix it. Someone
+        # who supplied nothing is still on the page and can.
+        if product.is_pricing_row and not item_data.customization.reference_url:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "A design reference picture is needed for a custom cake. "
+                    "Please add one on the Build a Cake page and try again."
+                ),
+            )
 
         # Reserve the cake itself, before anything is priced. A sold-out
         # product used to price and sell perfectly well: is_available is a

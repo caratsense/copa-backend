@@ -30,6 +30,7 @@ from fastapi import HTTPException
 from app.models.site_settings import SiteSettings
 from app.services.store_hours import (
     IST,
+    MENU_MIN_LEAD_HOURS,
     rush_is_sellable,
     DELIVERY_ENABLED_KEY,
     SAME_DAY_BLOCK_KEY,
@@ -110,14 +111,22 @@ def test_case_and_whitespace_do_not_keep_delivery_running(db, clean_settings):
 # ── No same day ───────────────────────────────────────────────────────────
 
 
-def test_no_block_means_the_ordinary_five_hour_lead(db, clean_settings):
+def test_no_block_means_the_ordinary_lead_time(db, clean_settings):
+    """
+    With nothing blocked, the floor is just the kitchen's own lead time.
+
+    Read from the constant rather than written out: this test is about the
+    switch being off, not about the number, and it used to say "five hours" in
+    its own name. When the menu lead became three hours in Dec 2026 the name
+    was the only thing that still said five.
+    """
     row = db.query(SiteSettings).filter(SiteSettings.key == SAME_DAY_BLOCK_KEY).first()
     if row:
         db.delete(row)
         db.commit()
 
     now = datetime(2026, 11, 6, 9, 0, tzinfo=IST)
-    assert earliest_delivery_time(now, db) == now + timedelta(hours=5)
+    assert earliest_delivery_time(now, db) == now + timedelta(hours=MENU_MIN_LEAD_HOURS)
 
 
 def test_a_block_set_for_today_pushes_the_earliest_into_tomorrow(db, clean_settings):
@@ -128,8 +137,8 @@ def test_a_block_set_for_today_pushes_the_earliest_into_tomorrow(db, clean_setti
     earliest = earliest_delivery_time(now, db)
 
     assert earliest.date() == date(2026, 11, 7)
-    # And not merely five hours later, which would still have been today.
-    assert earliest > now + timedelta(hours=5)
+    # And not merely a lead time later, which would still have been today.
+    assert earliest > now + timedelta(hours=MENU_MIN_LEAD_HOURS)
 
 
 def test_the_block_expires_on_its_own(db, clean_settings):
