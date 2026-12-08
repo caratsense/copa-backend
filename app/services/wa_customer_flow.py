@@ -1433,9 +1433,19 @@ def _reply_to_customer(phone: str, message: str, user: Optional[User]) -> str:
                 else:
                     how = f"Delivery to: {addr}\n"
 
+                # Named, not just added. The amount already contains it -
+                # it is read off order.total_price - but an unexplained few
+                # hundred rupees over the menu price is a complaint, and the
+                # website itemises it.
+                rush_line = (
+                    f"(includes Rs {float(order.rush_charge):,.0f} short-notice charge)\n"
+                    if float(order.rush_charge or 0) > 0 else ""
+                )
+
                 return (
                     f"*Order #{order.id} created*\n\n"
                     f"Amount: Rs {amount:,.2f}\n"
+                    f"{rush_line}"
                     f"Payment: pending\n"
                     f"{how}\n"
                     f"Complete your payment to confirm the order:\n"

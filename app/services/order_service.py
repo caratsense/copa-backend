@@ -25,6 +25,7 @@ from app.models.extra import Extra
 from app.models.pricing import AddonRule
 from app.schemas import OrderCreate, StatusUpdate, PaymentUpdate
 from app.services.pricing_engine import calculate_item_price, lookup_delivery_charge
+from app.services.store_hours import rush_charge_for
 from app.services import stock_service
 from app.services.event_service import emit_event
 
@@ -349,10 +350,20 @@ def create_order(db: Session, data: OrderCreate) -> Order:
     # ── Delivery charge — once per order, not per line ──
     delivery_charge = lookup_delivery_charge(db, data.delivery_zone)
 
+    # ── Rush surcharge — also once per order ──
+    # Measured against order.delivery_time, the SCHEDULED time, not the time
+    # the form asked for. An order placed at midnight is moved to the next
+    # opening by schedule_order_delivery; charging the gap it was typed with
+    # would bill a rush fee for a cake the shop itself postponed.
+    rush_charge = rush_charge_for(db, order.delivery_time)
+
     order.extras = extras_snapshot
     order.extras_total = round(extras_total, 2)
     order.delivery_charge = round(delivery_charge, 2)
-    order.subtotal = round(items_subtotal + extras_total + delivery_charge, 2)
+    order.rush_charge = round(rush_charge, 2)
+    order.subtotal = round(
+        items_subtotal + extras_total + delivery_charge + rush_charge, 2
+    )
 
     # ── Apply coupon ──
     # Discount is computed against the cake subtotal only — coupons don't
@@ -373,6 +384,7 @@ def create_order(db: Session, data: OrderCreate) -> Order:
         "items_subtotal": items_subtotal,
         "extras_total": order.extras_total,
         "delivery_charge": order.delivery_charge,
+        "rush_charge": order.rush_charge,
         "subtotal": order.subtotal,
         "discount": order.discount,
         "total_price": order.total_price,

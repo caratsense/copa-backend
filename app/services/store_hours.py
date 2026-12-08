@@ -359,6 +359,117 @@ def check_delivery_lead_time(requested: datetime | None,
         )
 
 
+# -- The rush surcharge ---------------------------------------------------
+#
+# A cake wanted sooner than a day away costs more to make, because it is made
+# by pushing other work aside. Added Dec 2026; before it, urgency was free.
+#
+# The MONEY is not written here. It is read from the rush_rules table - the
+# same three rows the admin panel has always edited at /admin/rush - so the
+# shop can reprice urgency without a deploy. Only the CLOCK is written here,
+# because a threshold is a promise about the kitchen's day, not a price.
+#
+# Those rows were dead weight until now. "Same Day" (Rs 300) and
+# "Express (4hr)" (Rs 500) were per-item options the customer was supposed to
+# pick, but no screen ever offered them: the builder sends the free row and
+# the menu page sends the string "Standard (24hr+)". In twenty-one order
+# lines, not one carried a paid rush. So the amounts are Shriya's own, and
+# nobody has ever been charged them.
+#
+# Order-level, charged ONCE, like delivery and unlike the per-item rush_cost
+# beside it - that one sits inside item_total and is multiplied by quantity,
+# which would bill urgency twice for two cakes.
+
+# Under this many hours, it is the express band. Above it but under a day,
+# the same-day band. The gap is measured from the moment the order is placed
+# to the moment the cake is wanted, which is the kitchen's real problem; the
+# calendar date is not, because 11 PM to 1 AM is two dates and two hours.
+RUSH_EXPRESS_UNDER_HOURS = 4
+RUSH_SURCHARGE_UNDER_HOURS = 24
+
+# Grace on the band boundary, and it only ever favours the customer.
+#
+# The checkout shows the surcharge before the customer commits, which means
+# the page is quoting a figure that goes stale as the clock runs: a slot 24h
+# 01m away is free, and ninety seconds later the same slot costs 300. Someone
+# who reads "Total 2,400" and clicks must not be billed 2,700 because their
+# click was in flight when the band changed. So the gap is measured from two
+# minutes ago, which is longer than the page can be stale for, and the
+# boundary is therefore always resolved the way the customer last saw it.
+RUSH_BOUNDARY_GRACE_MINUTES = 2
+
+
+def rush_bands(db: Session) -> list[dict]:
+    """
+    The surcharge ladder, tightest band first, as the website shows it.
+
+    Built from whichever paid rush_rules rows are active, ranked by cost: the
+    dearest is the express band, the cheapest the same-day band. Rank rather
+    than name, because "Express (4hr)" is a label somebody may well rewrite,
+    and matching on it would fail silently and charge nothing.
+
+    One paid row active -> both bands charge it. None -> an empty ladder, and
+    rush_charge_for returns 0. That is the honest reading of an admin having
+    switched them off.
+    """
+    from app.models.pricing import RushRule
+
+    paid = (
+        db.query(RushRule)
+        .filter(RushRule.is_active == True, RushRule.cost > 0)
+        .order_by(RushRule.cost.desc())
+        .all()
+    )
+    if not paid:
+        return []
+    express = float(paid[0].cost)
+    same_day = float(paid[-1].cost)
+    return [
+        {"under_hours": RUSH_EXPRESS_UNDER_HOURS, "charge": round(express, 2)},
+        {"under_hours": RUSH_SURCHARGE_UNDER_HOURS, "charge": round(same_day, 2)},
+    ]
+
+
+def rush_charge_for(db: Session,
+                    delivery_time: datetime | None,
+                    now: datetime | None = None) -> float:
+    """
+    What a cake wanted at `delivery_time` adds for being wanted that soon.
+
+    No delivery time means nothing to measure against - the off-hours path
+    schedules those itself - so it is free. A time already past is free too,
+    rather than maximally expensive: a stale form is not a rush order, and
+    charging 500 rupees for the website's own clock drift is indefensible.
+    """
+    if delivery_time is None:
+        return 0.0
+    bands = rush_bands(db)
+    if not bands:
+        return 0.0
+
+    base = (now or datetime.now(IST)).astimezone(IST)
+    wanted = delivery_time
+    if wanted.tzinfo is None:
+        wanted = wanted.replace(tzinfo=IST)
+    else:
+        wanted = wanted.astimezone(IST)
+
+    # The true gap decides whether there is anything to charge for at all.
+    if (wanted - base).total_seconds() <= 0:
+        return 0.0
+
+    # The graced gap decides WHICH band. Measuring from slightly earlier makes
+    # the gap slightly longer, so a boundary only just crossed still reads as
+    # the cheaper side of it.
+    graced = base - timedelta(minutes=RUSH_BOUNDARY_GRACE_MINUTES)
+    gap_hours = (wanted - graced).total_seconds() / 3600.0
+
+    for band in bands:                      # tightest band first
+        if gap_hours < band["under_hours"]:
+            return band["charge"]
+    return 0.0
+
+
 def schedule_order_delivery(db: Session, requested_delivery_time: datetime | None) -> dict:
     """
     Determine the actual delivery scheduling for an order.

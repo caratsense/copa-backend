@@ -75,10 +75,44 @@ def get_store_hours(db: Session = Depends(get_db)):
     refused on submit. The bot had the right answer because it asks the
     server. Now both ask the same question of the same function.
     """
-    from app.services.store_hours import earliest_delivery_time
+    from app.services.store_hours import (
+        CUSTOM_MIN_LEAD_HOURS,
+        CUSTOM_SAME_DAY_CUTOFF,
+        MENU_MIN_LEAD_HOURS,
+        earliest_delivery_time,
+        rush_bands,
+    )
 
     hours = dict(is_store_open(db))
     hours["earliest_date"] = earliest_delivery_time(db=db).date().isoformat()
+    # The lead times themselves, because earliest_date is only a DATE and the
+    # checkout also has to decide which of today's slots to offer. It was
+    # doing that against a hardcoded five hours of its own, which stopped
+    # being the answer when the menu lead time became three: the page hid
+    # slots the API would have accepted, and the shop lost the short-notice
+    # orders it had just decided to charge extra for.
+    hours["min_lead_hours"] = {
+        "menu": MENU_MIN_LEAD_HOURS,
+        "custom": CUSTOM_MIN_LEAD_HOURS,
+    }
+    # And the earliest date for a BUILT cake, which is a different date and
+    # not always tomorrow. earliest_date above answers for a cake off the
+    # menu; a built one has its own six-hour floor and its own 1 PM cutoff,
+    # and only earliest_delivery_time(custom=True) knows how those combine
+    # with the shop's same-day switch.
+    #
+    # The checkout was adding a flat day of its own instead, which made the
+    # cutoff unreachable: the API would take a built cake for this evening if
+    # it was ordered this morning, and the page refused to offer it.
+    earliest_custom = earliest_delivery_time(db=db, custom=True)
+    hours["earliest_custom_date"] = earliest_custom.date().isoformat()
+    hours["custom_same_day_cutoff"] = CUSTOM_SAME_DAY_CUTOFF.strftime("%H:%M")
+    # The rush ladder rides along on this call for the same reason the
+    # earliest date does: the checkout has to show the surcharge BEFORE the
+    # customer commits, and the server is the only thing that knows the
+    # amounts. Letting the page keep its own copy of the numbers is how a
+    # screen comes to display one total and PayU to bill another.
+    hours["rush_bands"] = rush_bands(db)
     return hours
 
 

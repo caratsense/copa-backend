@@ -787,6 +787,7 @@ class OrderRead(BaseModel):
     status: str
     subtotal: float
     delivery_charge: float = 0.0
+    rush_charge: float = 0.0
     extras_total: float = 0.0
     extras: list[dict] = Field(default_factory=list)
     discount: float
@@ -994,6 +995,7 @@ class OrderTrackingRead(BaseModel):
     status: str
     subtotal: float = 0.0
     delivery_charge: float = 0.0
+    rush_charge: float = 0.0
     extras_total: float = 0.0
     extras: list[dict] = Field(default_factory=list)
     discount: float = 0.0

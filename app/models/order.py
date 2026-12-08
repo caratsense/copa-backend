@@ -87,10 +87,14 @@ class Order(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     status = Column(Enum(OrderStatus), default=OrderStatus.RECEIVED, nullable=False)
-    # subtotal = items + extras + delivery. discount applies to items only.
-    # total_price = subtotal - discount.
+    # subtotal = items + extras + delivery + rush. discount applies to items
+    # only. total_price = subtotal - discount.
     subtotal = Column(Float, nullable=False, default=0.0)
     delivery_charge = Column(Float, nullable=False, default=0.0)
+    # Charged once for wanting the cake sooner than a day away, from the
+    # rush_rules ladder. Not nullable with a zero default, so every order
+    # written before Dec 2026 reads as the free order it actually was.
+    rush_charge = Column(Float, nullable=False, default=0.0)
     extras_total = Column(Float, nullable=False, default=0.0)
     # Snapshot of chosen extras at order time: [{"id", "name", "price"}]
     extras = Column(JSONB, default=list)

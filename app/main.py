@@ -76,6 +76,10 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR DEFAULT 'PENDING'",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_id VARCHAR",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_charge DOUBLE PRECISION DEFAULT 0",
+            # The rush surcharge, order-level. NOT NULL DEFAULT 0 is safe to
+            # add to a populated table: Postgres 11+ fills it in without
+            # rewriting, and zero is the truth about every older order.
+            "ALTER TABLE orders ADD COLUMN IF NOT EXISTS rush_charge DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS extras_total DOUBLE PRECISION DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS extras JSONB DEFAULT '[]'::jsonb",
             # How urgent an order is, set by hand on the order page.
