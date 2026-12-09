@@ -137,7 +137,8 @@ def login(request: Request, data: LoginRequest, db: Session = Depends(get_db)):
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
 
-    is_staff = user.role in (UserRole.ADMIN, UserRole.BAKER, UserRole.RIDER)
+    is_staff = user.role in (UserRole.ADMIN, UserRole.BAKER, UserRole.RIDER,
+                             UserRole.STORE_MANAGER)
 
     # Check if customer has a trusted device
     if not is_staff and data.device_fingerprint:
@@ -221,7 +222,8 @@ def verify_otp_endpoint(request: Request, data: OTPVerifyRequest, db: Session = 
         raise HTTPException(status_code=401, detail="Invalid or expired OTP")
 
     # Save trusted device for customers
-    is_staff = user.role in (UserRole.ADMIN, UserRole.BAKER, UserRole.RIDER)
+    is_staff = user.role in (UserRole.ADMIN, UserRole.BAKER, UserRole.RIDER,
+                             UserRole.STORE_MANAGER)
     if not is_staff and data.device_fingerprint:
         existing = db.query(TrustedDevice).filter(
             TrustedDevice.user_id == user.id,

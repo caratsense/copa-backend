@@ -9,6 +9,14 @@ class UserRole(str, enum.Enum):
     ADMIN = "admin"
     BAKER = "baker"
     RIDER = "rider"
+    # Keeps the store room: raw materials, what came in, what went into the
+    # baking, what to buy. Reaches the inventory screen and nothing else —
+    # not orders, not revenue, not customers.
+    #
+    # On Postgres this column is a native enum type, so adding a member here
+    # is not enough: app/main.py carries the matching ALTER TYPE, and without
+    # it creating a store manager fails on the insert.
+    STORE_MANAGER = "store_manager"
 
 
 class User(Base):

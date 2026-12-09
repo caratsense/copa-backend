@@ -32,7 +32,10 @@ router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
 # Only these two work shifts. An admin is not on a rota and a customer is not
 # staff, so neither has anything to clock.
-STAFF = (UserRole.BAKER, UserRole.RIDER)
+# Everyone who turns up and works a shift. A store manager keeps the
+# store room rather than a queue of orders, but they still clock in,
+# and the Staff screen shows their hours beside everybody else's.
+STAFF = (UserRole.BAKER, UserRole.RIDER, UserRole.STORE_MANAGER)
 
 
 def _state(db: Session, user: User) -> AttendanceRead:

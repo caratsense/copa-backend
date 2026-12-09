@@ -32,6 +32,18 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin/staff", tags=["Admin — Staff Management"])
 
+# Who shows up on the Staff screen, and what an admin may create here.
+#
+# This was written out as (BAKER, RIDER) in seven places, which is why adding
+# a role meant finding all seven - and why the first attempt added a role that
+# could be created and then never appeared in the list. One tuple.
+#
+# Customers are not staff and admins are not managed from here: an admin who
+# could deactivate the other admin from this screen is one misclick from
+# nobody being able to get in.
+STAFF_ROLES = (UserRole.BAKER, UserRole.RIDER, UserRole.STORE_MANAGER)
+STAFF_ROLE_VALUES = tuple(r.value for r in STAFF_ROLES)
+
 
 @router.post("", response_model=StaffRead, status_code=201)
 def create_staff(
@@ -40,11 +52,14 @@ def create_staff(
     db: Session = Depends(get_db),
 ):
     """
-    Admin creates a baker or rider account with a temporary password.
+    Admin creates a staff account with a temporary password.
     Share the password with the staff member — they log in via /auth/login.
     """
-    if data.role not in ("baker", "rider"):
-        raise HTTPException(status_code=400, detail="Role must be 'baker' or 'rider'")
+    if data.role not in STAFF_ROLE_VALUES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Role must be one of: {', '.join(STAFF_ROLE_VALUES)}",
+        )
 
     # The phone is the login identifier and the WhatsApp address. Validating it
     # here stops an unusable account being created — a browser autofilling an
@@ -86,7 +101,7 @@ def list_staff(
     db: Session = Depends(get_db),
 ):
     """List all staff (bakers + riders) with their current workload."""
-    q = db.query(User).filter(User.role.in_([UserRole.BAKER, UserRole.RIDER]))
+    q = db.query(User).filter(User.role.in_(STAFF_ROLES))
     if role:
         q = q.filter(User.role == role)
 
@@ -98,7 +113,7 @@ def list_staff(
 def get_staff(staff_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     user = db.query(User).filter(
         User.id == staff_id,
-        User.role.in_([UserRole.BAKER, UserRole.RIDER]),
+        User.role.in_(STAFF_ROLES),
     ).first()
     if not user:
         raise HTTPException(status_code=404, detail="Staff member not found")
@@ -122,7 +137,7 @@ def update_staff(
     """
     user = db.query(User).filter(
         User.id == staff_id,
-        User.role.in_([UserRole.BAKER, UserRole.RIDER]),
+        User.role.in_(STAFF_ROLES),
     ).first()
     if not user:
         raise HTTPException(status_code=404, detail="Staff member not found")
@@ -158,7 +173,7 @@ def toggle_staff_duty(
     """Admin toggles duty status for any baker/rider."""
     user = db.query(User).filter(
         User.id == staff_id,
-        User.role.in_([UserRole.BAKER, UserRole.RIDER]),
+        User.role.in_(STAFF_ROLES),
     ).first()
     if not user:
         raise HTTPException(status_code=404, detail="Staff member not found")
@@ -182,7 +197,7 @@ def toggle_staff_active(
     """Admin activates/deactivates a staff account."""
     user = db.query(User).filter(
         User.id == staff_id,
-        User.role.in_([UserRole.BAKER, UserRole.RIDER]),
+        User.role.in_(STAFF_ROLES),
     ).first()
     if not user:
         raise HTTPException(status_code=404, detail="Staff member not found")
@@ -225,7 +240,7 @@ def delete_staff(
     """
     user = db.query(User).filter(
         User.id == staff_id,
-        User.role.in_([UserRole.BAKER, UserRole.RIDER]),
+        User.role.in_(STAFF_ROLES),
     ).first()
     if not user:
         raise HTTPException(status_code=404, detail="Staff member not found")
@@ -294,9 +309,15 @@ def get_staff_queue(
     if user.role == UserRole.BAKER:
         statuses = [OrderStatus.ASSIGNED, OrderStatus.IN_PRODUCTION, OrderStatus.QC]
         field = Order.assigned_baker_id
-    else:
+    elif user.role == UserRole.RIDER:
         statuses = [OrderStatus.PACKAGED, OrderStatus.OUT_FOR_DELIVERY]
         field = Order.assigned_rider_id
+    else:
+        # A store manager is never assigned an order. The else-branch used to
+        # mean "rider", so asking for their queue ran the rider query against
+        # a person who can never appear in it - an empty list that looked like
+        # an answer rather than a question that does not apply.
+        return []
 
     return (
         db.query(Order)
@@ -327,12 +348,16 @@ def _staff_with_count(db: Session, user: User) -> StaffRead:
             Order.assigned_baker_id == user.id,
             Order.status.in_(statuses),
         ).scalar() or 0
-    else:
+    elif user.role == UserRole.RIDER:
         statuses = [OrderStatus.PACKAGED, OrderStatus.OUT_FOR_DELIVERY]
         count = db.query(func.count(Order.id)).filter(
             Order.assigned_rider_id == user.id,
             Order.status.in_(statuses),
         ).scalar() or 0
+    else:
+        # Nothing is assigned to a store manager, so the honest number is
+        # zero rather than the rider count this used to fall through to.
+        count = 0
 
     shift = open_shift(db, user.id)
     return StaffRead(

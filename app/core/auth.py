@@ -183,6 +183,23 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     return user
 
 
+def require_store(user: User = Depends(get_current_user)) -> User:
+    """
+    The store room: a store manager, or an admin.
+
+    An admin is always allowed, and not as a courtesy. There is no store
+    manager account yet - two admins, no other staff at all - so a dependency
+    that admitted only the new role would ship a screen nobody on earth could
+    open. The same reason the kitchen TV admits admins.
+    """
+    if user.role not in (UserRole.STORE_MANAGER, UserRole.ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Store access required. Your role: {user.role.value}",
+        )
+    return user
+
+
 def require_role(*roles: UserRole):
     """
     Factory — create a dependency that allows specific roles.

@@ -19,7 +19,7 @@ from app.core.auth import require_admin
 from app.schemas import DashboardStats, RevenueReport, OrderRead
 from app.services.order_service import _enrich_order
 
-from app.services import stock_service
+from app.services import material_service, stock_service
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -99,6 +99,11 @@ def get_stats(admin: User = Depends(require_admin), db: Session = Depends(get_db
     # Read from the same snapshot /admin/inventory serves, so the tile and the
     # screen cannot disagree.
     stock_counts = stock_service.counts(db)
+    # The store room, which is a different shelf and a different errand: a
+    # menu item running out stops a sale today, a material running out stops
+    # the baking tomorrow. Two numbers rather than one total, because the
+    # person who acts on them is not always the same person.
+    material_counts = material_service.counts(db)
 
     out_for_delivery = db.query(func.count(Order.id)).filter(
         Order.status == OrderStatus.OUT_FOR_DELIVERY
@@ -128,6 +133,8 @@ def get_stats(admin: User = Depends(require_admin), db: Session = Depends(get_db
         out_of_stock_items=stock_counts["out_of_stock_items"],
         low_stock_items=stock_counts["low_stock_items"],
         held_by_unpaid_units=stock_counts["held_by_unpaid_units"],
+        materials_out=material_counts["materials_out"],
+        materials_low=material_counts["materials_low"],
         out_for_delivery_orders=out_for_delivery,
         delivered_today=delivered_today,
         cancelled_today=cancelled_today,

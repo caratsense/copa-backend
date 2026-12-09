@@ -180,7 +180,10 @@ class StaffCreate(BaseModel):
     phone: str
     password: str
     email: Optional[str] = None
-    role: str     # "baker" | "rider"
+    # "baker" | "rider" | "store_manager". Checked against
+    # staff.STAFF_ROLE_VALUES at the route, so there is one list and the
+    # error message can name it.
+    role: str
 
 class StaffUpdate(BaseModel):
     """Correct a staff member's details. Every field optional — send only what changes."""
@@ -1123,6 +1126,10 @@ class DashboardStats(BaseModel):
     # its stock until somebody cancels it, and this is what makes that
     # visible rather than leaving a count that looks wrong for no reason.
     held_by_unpaid_units: int = 0
+    # The store room. Raw materials are counted separately from anything on
+    # the menu — see app/models/raw_material.py.
+    materials_out: int = 0
+    materials_low: int = 0
     out_for_delivery_orders: int
     delivered_today: int
     cancelled_today: int
@@ -1362,3 +1369,77 @@ class SoldOutUpdate(BaseModel):
     """The switch. Survives a restock; only a person clears it."""
     sold_out: bool
     note: Optional[str] = Field(default=None, max_length=300)
+
+
+# ─── RAW MATERIALS ────────────────────────────────────
+# The store room. Separate from the stock schemas above because the questions
+# are different: a raw material is always counted, never "sold out", and its
+# quantity carries a unit that the person typed and the server converted.
+
+
+class RawMaterialCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    # "g" | "ml" | "pcs" — the unit the count is KEPT in. Validated against
+    # material_service.BASE_UNITS at the route, so there is one list.
+    unit: str = "g"
+    # Both in the base unit, both optional: a material can be added before
+    # anybody has weighed what is on the shelf.
+    stock: int = Field(default=0, ge=0)
+    reorder_level: int = Field(default=0, ge=0)
+    supplier: Optional[str] = Field(default=None, max_length=120)
+    note: Optional[str] = Field(default=None, max_length=300)
+
+
+class RawMaterialUpdate(BaseModel):
+    """
+    Every field optional — this is a PATCH and the screen edits one thing.
+
+    `stock` is deliberately absent: a count is moved by receiving, using,
+    wasting or a stocktake, each of which writes a ledger line. Letting it be
+    PATCHed would be a way to change the number with no history behind it,
+    which is the exact hole this module was built to close.
+    """
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    unit: Optional[str] = None
+    reorder_level: Optional[int] = Field(default=None, ge=0)
+    supplier: Optional[str] = Field(default=None, max_length=120)
+    note: Optional[str] = Field(default=None, max_length=300)
+    is_active: Optional[bool] = None
+
+
+class RawMaterialRead(BaseModel):
+    """One material, as the store room screen needs it."""
+    id: int
+    name: str
+    unit: str
+    # In `unit`, always a number. `stock_display` is the same figure said the
+    # way the shop says it ("2.5 kg"), so no screen does unit arithmetic.
+    stock: int
+    stock_display: str
+    reorder_level: int
+    reorder_display: Optional[str] = None
+    is_out: bool
+    is_low: bool
+    supplier: Optional[str] = None
+    note: Optional[str] = None
+    is_active: bool
+
+
+class MaterialMove(BaseModel):
+    """
+    An amount of something, in the unit it was spoken in.
+
+    A float because people say two and a half kilos. It is converted to a
+    whole number of base units at the service boundary and never stored as a
+    float — see app/models/raw_material.py for why.
+    """
+    quantity: float = Field(gt=0)
+    # "kg" | "g" | "l" | "ml" | "pcs" | "dozen". Which are allowed depends on
+    # the material; material_service.to_base refuses a mismatch by name.
+    unit: str
+    note: Optional[str] = Field(default=None, max_length=300)
+
+
+class MaterialCount(MaterialMove):
+    """A stocktake. Zero is allowed here — an empty shelf is a real answer."""
+    quantity: float = Field(ge=0)

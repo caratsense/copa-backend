@@ -55,6 +55,16 @@ KIND_PRODUCT = "product"
 KIND_EXTRA = "extra"
 KIND_ADDON = "addon"
 
+# Raw materials share this ledger and nothing else. They are deliberately NOT
+# in _MODELS: that mapping drives `snapshot`, the dashboard tile and the
+# /inventory/{kind} endpoints, every one of which is about something a
+# customer can be told is sold out. Flour is not. It also has no `sold_out`
+# column, so the sold-out endpoint would 500 on it.
+#
+# app/services/material_service.py resolves its own rows and calls `record`
+# below, which needs only an id, a name and a stock.
+KIND_MATERIAL = "material"
+
 _MODELS = {
     KIND_PRODUCT: Product,
     KIND_EXTRA: Extra,
@@ -68,6 +78,7 @@ KIND_LABELS = {
     KIND_PRODUCT: "Product",
     KIND_EXTRA: "Extra",
     KIND_ADDON: "Add-on",
+    KIND_MATERIAL: "Raw material",
 }
 
 KINDS = tuple(_MODELS)
@@ -78,6 +89,7 @@ REASON_RELEASED = "RELEASED"      # given back when an order was cancelled
 REASON_SET = "SET"                # a count typed in directly
 REASON_RESTOCK = "RESTOCK"        # more arrived / more were made
 REASON_WASTE = "WASTE"            # dropped, burnt, went off
+REASON_USED = "USED"              # a raw material went into the baking
 REASON_CORRECTION = "CORRECTION"  # the count was wrong; this is the fix
 REASON_TRACKING_ON = "TRACKING_ON"
 REASON_TRACKING_OFF = "TRACKING_OFF"
@@ -592,6 +604,12 @@ def movements(
     q = db.query(StockMovement)
     if kind:
         q = q.filter(StockMovement.kind == kind)
+    else:
+        # Unasked means "the shop front", not "everything in the table".
+        # Raw materials share this ledger (kind="material") and the
+        # inventory screen calls this with no kind, so without the filter
+        # the sold-out screen's history fills up with flour deliveries.
+        q = q.filter(StockMovement.kind.in_(KINDS))
     if item_id is not None:
         q = q.filter(StockMovement.item_id == item_id)
     return (
