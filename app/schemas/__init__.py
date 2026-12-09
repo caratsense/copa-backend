@@ -500,11 +500,14 @@ class FlavorRuleRead(BaseModel):
 class DesignRuleCreate(BaseModel):
     name: str
     cost: float = 0.0
+    # Optional, so every existing admin call and test keeps working unchanged.
+    image_url: Optional[str] = None
 
 class DesignRuleRead(BaseModel):
     id: int
     name: str
     cost: float
+    image_url: Optional[str] = None
     is_active: bool
     class Config:
         from_attributes = True

@@ -118,6 +118,8 @@ async def lifespan(app: FastAPI):
             # until someone remembered to run the script. The column is left
             # empty here; the script is still what fills it in.
             "ALTER TABLE flavor_rules ADD COLUMN IF NOT EXISTS sponge VARCHAR",
+            # The picture for a design in the Build a Cake carousel.
+            "ALTER TABLE design_rules ADD COLUMN IF NOT EXISTS image_url VARCHAR",
             "CREATE INDEX IF NOT EXISTS ix_flavor_rules_sponge ON flavor_rules (sponge)",
             # Stock. Nullable on purpose and left NULL for every existing row:
             # NULL means "not counted", so adding these columns changes nothing

@@ -88,12 +88,45 @@ def save_image(file: UploadFile, prefix: str) -> str:
 # somebody's phone, so the URL is the only thing protecting it and guessing has
 # to be hopeless rather than merely unlikely.
 
-_REFERENCE_URL = re.compile(r"^/media/ref_[0-9a-f]{24}_[0-9a-f]{8}\.(?:jpg|png|webp)$")
+# Two provenances, both ours.
+#
+#   ref_...     the customer's own photograph, staged by POST
+#               /uploads/design-reference. 24 hex characters of randomness,
+#               because the URL is the only thing protecting a picture off
+#               somebody's phone.
+#   design_N_.. a cake from our own gallery, uploaded by an admin against
+#               design rule N and shown in the Build a Cake carousel. Picking
+#               one IS the reference: the customer is asking for that exact
+#               cake, and a custom order cannot be placed without a reference
+#               (see order_service.create_order). Only 8 hex characters, and
+#               that is fine - it is a catalogue photograph, published to
+#               anyone who opens the builder, so there is nothing for the URL
+#               to protect.
+#
+# What this pattern is for is provenance, not secrecy: it pins the whole
+# string to a name only this server writes, so no path can climb out of
+# UPLOAD_DIR and no URL from off the internet can be passed off as a
+# reference. Both halves keep that property.
+_REFERENCE_URL = re.compile(
+    r"^/media/(?:ref_[0-9a-f]{24}|design_[0-9]{1,9})_[0-9a-f]{8}\.(?:jpg|png|webp)$"
+)
 
 
 def new_reference_prefix() -> str:
     """A one-off name for a staged reference, before any order owns it."""
     return f"ref_{secrets.token_hex(12)}"
+
+
+def design_image_prefix(design_id: int) -> str:
+    """
+    The name for a design rule's gallery photograph.
+
+    Carries the rule's id so the file says what it is a picture of, and the
+    random suffix save_image adds means a replacement never overwrites the
+    old one - an order placed against last month's photograph keeps showing
+    the cake that was actually ordered.
+    """
+    return f"design_{int(design_id)}"
 
 
 def staged_reference_file(url: str) -> str | None:

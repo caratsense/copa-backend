@@ -41,6 +41,13 @@ class DesignRule(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, nullable=False)       # "basic", "semi-custom", "full-custom"
     cost = Column(Float, nullable=False, default=0.0)
+    # A photograph of this design, for the carousel on Build a Cake.
+    #
+    # Nullable on purpose, and the carousel shows only the designs that have
+    # one. A design priced at Rs 1,500 with nothing to look at is a number the
+    # customer is being asked to accept on trust, so until there is a picture
+    # the builder carries on as it did: the free finish, chosen for them.
+    image_url = Column(String, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 

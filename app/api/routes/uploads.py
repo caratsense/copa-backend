@@ -9,9 +9,10 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models.user import User
 from app.models.product import Product
+from app.models.pricing import DesignRule
 from app.core.auth import require_admin
 from app.core.ratelimit import limiter
-from app.core.uploads import new_reference_prefix, save_image
+from app.core.uploads import design_image_prefix, new_reference_prefix, save_image
 from app.schemas import DesignReferenceRead
 
 router = APIRouter(prefix="/uploads", tags=["Uploads"])
@@ -65,3 +66,35 @@ def upload_product_image(
     db.refresh(product)
 
     return {"image_url": product.image_url, "filename": product.image_url.rsplit("/", 1)[-1]}
+
+
+@router.post("/design-image/{design_id}")
+def upload_design_image(
+    design_id: int,
+    file: UploadFile = File(...),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """
+    The gallery photograph for one design rule.
+
+    This is what publishes the design. A design rule with no picture is not
+    offered anywhere - the Build a Cake carousel shows only the ones that have
+    a photograph - because a Rs 1,500 three-tier cake with nothing to look at
+    is a number the customer is asked to accept on trust. Uploading the picture
+    is therefore the act that puts the design on sale, and removing it (PATCH
+    image_url to null) takes it off again without touching the price or any
+    order already placed against it.
+
+    Admin-gated, unlike the customer's own reference upload: this writes to a
+    catalogue row, and the row is the shop's.
+    """
+    design = db.query(DesignRule).filter(DesignRule.id == design_id).first()
+    if not design:
+        raise HTTPException(status_code=404, detail="Design not found")
+
+    design.image_url = save_image(file, design_image_prefix(design_id))
+    db.commit()
+    db.refresh(design)
+
+    return {"image_url": design.image_url}
