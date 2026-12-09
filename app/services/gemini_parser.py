@@ -97,10 +97,29 @@ def _quick_match(message: str, role: str, context: dict) -> dict | None:
             return {"action": "WELCOME"}
         if msg in ("MENU", "3"):
             return {"action": "VIEW_MENU"}
+        # The narrow intents are tested BEFORE the broad one.
+        #
+        # The broad one is a substring test for "ORDER", and that word is in
+        # "cancel my order" and "where is my order" as surely as it is in "I
+        # want to order a cake". It used to sit first, so it answered all
+        # three the same way: somebody asking where their cake was got a
+        # category list, and somebody trying to cancel had a second order
+        # opened on top of the one they wanted rid of. The CHECK_STATUS test
+        # underneath it was close to unreachable - even "order status" never
+        # got that far.
+        #
+        # It also meant the AI never saw any of these. _quick_match returning
+        # a hit is what stops parse_message asking Groq, so the model's
+        # judgement was being pre-empted by the crudest rule in the file.
+        if "CANCEL" in msg:
+            return {"action": "CANCEL_ORDER"}
+        # "WHERE" on its own is not here: "where are you located" is a
+        # question about the shop, not about an order, and belongs to the AI.
+        if (any(w in msg for w in ("STATUS", "TRACK", "KAHAN"))
+                or any(p in msg for p in ("WHERE IS MY", "WHERE'S MY", "WHERES MY"))):
+            return {"action": "CHECK_STATUS"}
         if any(w in msg for w in ("ORDER", "CAKE", "BUY", "CHAHIYE", "KARNA")):
             return {"action": "START_ORDER"}
-        if any(w in msg for w in ("STATUS", "TRACK", "KAHAN")):
-            return {"action": "CHECK_STATUS"}
 
     if role == "baker":
         words = msg.split()
