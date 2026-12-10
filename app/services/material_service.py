@@ -276,6 +276,24 @@ def set_count(db, material_id, quantity, unit, *, user_id=None, note=None) -> Ra
     return row
 
 
+def set_reorder_level(db, material_id, quantity, unit) -> RawMaterial:
+    """
+    When to go and buy more, in the unit the person speaks.
+
+    No ledger line: nothing moved. The ledger records what happened to the
+    stock, and a line saying "the warning threshold changed" in among the
+    deliveries would make the history harder to read, not easier.
+    """
+    row = resolve(db, material_id)
+    amount = to_base(quantity, unit, row.unit)
+    if amount < 0:
+        raise HTTPException(status_code=400, detail="A reorder level cannot be negative.")
+    row.reorder_level = amount
+    db.commit()
+    db.refresh(row)
+    return row
+
+
 def has_history(db: Session, material_id: int) -> int:
     """How many ledger lines a material has, for deciding whether it may go."""
     return (

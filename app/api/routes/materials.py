@@ -247,6 +247,23 @@ def waste(
     return material_service.state(row)
 
 
+@router.post("/{material_id}/reorder-level", response_model=RawMaterialRead)
+def set_reorder_level(
+    material_id: int,
+    data: MaterialCount,
+    staff: User = Depends(require_store),
+    db: Session = Depends(get_db),
+):
+    """
+    Where "running low" starts, for this material.
+
+    Its own endpoint rather than a field on PATCH so that it is typed in the
+    same unit as everything else on the screen. Zero switches the warning off.
+    """
+    row = material_service.set_reorder_level(db, material_id, data.quantity, data.unit)
+    return material_service.state(row)
+
+
 @router.post("/{material_id}/count", response_model=RawMaterialRead)
 def count(
     material_id: int,

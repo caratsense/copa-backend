@@ -357,6 +357,36 @@ def test_nothing_left_is_out_rather_than_low(client, store_manager, boxes):
     assert (row["is_out"], row["is_low"]) == (True, False)
 
 
+def test_the_reorder_level_is_typed_in_the_unit_the_person_speaks(
+    client, db, store_manager, flour,
+):
+    """
+    Every other amount on that screen is typed in kg or pieces. A reorder
+    level that alone had to be in grams is how somebody sets it to 2 and
+    wonders why the warning never comes.
+    """
+    res = client.post(f"/admin/materials/{flour.id}/reorder-level",
+                      headers=auth(store_manager), json={"quantity": 3, "unit": "kg"})
+    assert res.status_code == 200, res.text
+    assert res.json()["reorder_level"] == 3000
+    assert res.json()["reorder_display"] == "3 kg"
+
+
+def test_setting_the_reorder_level_is_not_a_movement(client, db, store_manager, flour):
+    """Nothing moved. A threshold change among the deliveries makes the
+    history harder to read, not easier."""
+    client.post(f"/admin/materials/{flour.id}/reorder-level",
+                headers=auth(store_manager), json={"quantity": 3, "unit": "kg"})
+    assert _ledger(db, flour.id) == []
+
+
+def test_a_zero_reorder_level_switches_the_warning_off(client, db, store_manager, boxes):
+    client.post(f"/admin/materials/{boxes.id}/reorder-level",
+                headers=auth(store_manager), json={"quantity": 0, "unit": "pcs"})
+    row = client.get("/admin/materials", headers=auth(store_manager)).json()[0]
+    assert (row["is_low"], row["reorder_display"]) == (False, None)
+
+
 def test_no_reorder_level_means_never_low(client, db, store_manager):
     db.add(RawMaterial(name="Food colour", unit="ml", stock=5, reorder_level=0))
     db.commit()
