@@ -24,5 +24,12 @@ from app.models.address import Address  # noqa
 from app.models.extra import Extra  # noqa
 from app.models.whatsapp_message import WhatsAppMessage  # noqa
 from app.models.stock_movement import StockMovement  # noqa
+# Not optional, and not merely tidy. start.sh creates the tables in its own
+# python process, which imports this module and nothing else - so a model
+# missing from this list is a table that process does not create, while it
+# still prints "Tables created". raw_materials survived only because
+# app.main imports the materials router, registering it in time for the
+# second create_all in the lifespan. That is ordering, not a guarantee.
+from app.models.raw_material import RawMaterial  # noqa
 
 __all__ = ["Base", "get_db", "engine", "SessionLocal"]
