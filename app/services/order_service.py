@@ -72,6 +72,33 @@ def _lock_order(db: Session, order_id: int) -> Order | None:
         return q.first()
 
 
+# The two states in which nothing has been started yet. Once a baker has been
+# assigned the ingredients are out and the cake is somebody's afternoon.
+CANCELLABLE_STATUSES = (OrderStatus.RECEIVED, OrderStatus.CONFIRMED)
+
+
+def why_not_cancellable(order: Order) -> str | None:
+    """
+    Why this customer may not call this order off, or None if they may.
+
+    The rules live here rather than in the route because WhatsApp now asks the
+    same question as the website and has to get the same answer. Written out
+    twice they would drift, and the direction they drift in is the dangerous
+    one: the bot taking a paid cake off the board, or a cake the kitchen has
+    already started.
+
+    The wording is the customer's, not a developer's, because both callers
+    show it to them unchanged.
+    """
+    if order.payment_status == PaymentStatus.PAID:
+        return ("This order is already paid for, so cancelling it means a refund. "
+                "Please contact the shop and we'll sort it out for you.")
+    if order.status not in CANCELLABLE_STATUSES:
+        return ("We've already started making this one, so it can't be cancelled "
+                "here. Please contact the shop.")
+    return None
+
+
 def is_payable(order: Order) -> bool:
     """
     Whether this order may consume ingredients and a baker's time.

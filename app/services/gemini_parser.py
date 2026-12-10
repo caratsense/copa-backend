@@ -101,6 +101,12 @@ def _quick_match(message: str, role: str, context: dict) -> dict | None:
                 if num == 3: return {"action": "VIEW_MENU"}
             elif step == "AWAITING_STATUS_ID":
                 return {"action": "STATUS_ORDER_ID", "order_id": num}
+            elif step == "CANCEL_WHICH":
+                # Which of several orders to call off. A bare number here is
+                # an order id, not a menu position - without this it fell
+                # through to the model, which had no idea what was being
+                # chosen and answered a question nobody asked.
+                return {"action": "CANCEL_PICK", "order_id": num}
             elif step in ("SELECT_CATEGORY", "SELECT_PRODUCT", "SELECT_SIZE",
                           "SELECT_FLAVOR", "SELECT_DATE", "SELECT_TIME"):
                 return {"action": "SELECT_OPTION", "value": num}

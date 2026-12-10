@@ -24,6 +24,7 @@ from app.schemas import (
 from app.services.order_service import (
     create_order, update_order_status, update_payment_status,
     get_order, list_orders, get_user_orders, _enrich_order,
+    why_not_cancellable,
 )
 from app.services.assignment_engine import auto_assign_rider, rider_self_accept
 from app.services.event_service import emit_event
@@ -630,19 +631,11 @@ def cancel_own_order(
         _enrich_order(order)
         return order
 
-    if order.payment_status == PaymentStatus.PAID:
-        raise HTTPException(
-            status_code=400,
-            detail=("This order is already paid for, so cancelling it means a refund. "
-                    "Please contact the shop and we'll sort it out for you."),
-        )
-
-    if order.status not in (OrderStatus.RECEIVED, OrderStatus.CONFIRMED):
-        raise HTTPException(
-            status_code=400,
-            detail=("We've already started making this one, so it can't be cancelled "
-                    "here. Please contact the shop."),
-        )
+    # Both limits, and their wording, live in order_service.why_not_cancellable
+    # so the WhatsApp bot cannot answer this question differently.
+    refusal = why_not_cancellable(order)
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
 
     reason = (data.reason if data else None) or "Cancelled by the customer"
     return update_order_status(db, order.id, StatusUpdate(status="CANCELLED", reason=reason))

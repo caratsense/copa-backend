@@ -677,6 +677,114 @@ def _is_stale(state: dict) -> bool:
     return (time.time() - touched) > STALE_AFTER_SECONDS
 
 
+def _orders_to_cancel(db, user: Optional[User]):
+    """
+    This customer's open orders, newest first, and which of them they may
+    still call off themselves.
+
+    Scoped to the sender, like the status lookup beside it: an order id is a
+    small number and a bot that cancelled by id alone would let any WhatsApp
+    number call off a stranger's cake.
+    """
+    from app.models.order import OrderStatus
+    from app.services.order_service import why_not_cancellable
+
+    if user is None:
+        return [], []
+    closed = (OrderStatus.CANCELLED, OrderStatus.DELIVERED, OrderStatus.COLLECTED)
+    live = (
+        db.query(Order)
+        .filter(Order.user_id == user.id, Order.status.notin_(closed))
+        .order_by(Order.id.desc())
+        .limit(10)
+        .all()
+    )
+    return live, [o for o in live if why_not_cancellable(o) is None]
+
+
+def _describe_for_cancelling(order) -> str:
+    """One line: what it is, what it cost, when it is wanted."""
+    from app.services.wa_notifications import items_summary, scheduled_for
+
+    return (f"{items_summary(order)}\n"
+            f"₹{order.total_price:,.0f} · {scheduled_for(order)}")
+
+
+def _offer_to_cancel_a_placed_order(db, phone: str, user: Optional[User]) -> str:
+    """
+    What "cancel my order" means when there is no conversation to stop.
+
+    It used to mean nothing: the bot answered "Nothing to cancel" to a
+    customer looking straight at an order they wanted rid of, because the only
+    thing CANCEL_ORDER could do was throw away a half-finished chat.
+    """
+    from app.services.order_service import why_not_cancellable
+
+    live, cancellable = _orders_to_cancel(db, user)
+
+    if not live:
+        return ("You have no open orders to cancel.\n\n"
+                "Reply *1* whenever you would like to order something.")
+
+    if not cancellable:
+        # They do have orders - just none this bot may touch. Say which, and
+        # why, rather than "no": "nothing to cancel" to someone holding a paid
+        # order reads as the shop losing it.
+        lines = ["These are your open orders:", ""]
+        for o in live:
+            lines.append(f"*#{o.id}* — {_describe_for_cancelling(o)}")
+            lines.append(f"   {why_not_cancellable(o)}")
+            lines.append("")
+        return "\n".join(lines).rstrip()
+
+    if len(cancellable) == 1:
+        o = cancellable[0]
+        _set_state(phone, {"step": "CANCEL_CONFIRM", "cancel_order_id": o.id})
+        return (f"Cancel *order #{o.id}*?\n\n"
+                f"{_describe_for_cancelling(o)}\n\n"
+                f"Reply *yes* to cancel it. Anything else leaves it as it is.")
+
+    lines = ["Which order would you like to cancel?", ""]
+    for o in cancellable:
+        lines.append(f"*{o.id}* — {_describe_for_cancelling(o)}")
+        lines.append("")
+    lines.append("Reply with the order number.")
+    _set_state(phone, {"step": "CANCEL_WHICH",
+                       "cancellable": [o.id for o in cancellable]})
+    return "\n".join(lines)
+
+
+def _cancel_it(db, phone: str, order_id: int, user: Optional[User]) -> str:
+    """
+    Actually call the order off, through the same path the website uses.
+
+    Re-read and re-checked here rather than trusting the id carried in the
+    conversation state: minutes can pass between the question and the answer,
+    and in that time the kitchen may have started it or the customer may have
+    paid on the website.
+    """
+    from app.schemas import StatusUpdate
+    from app.services.order_service import update_order_status, why_not_cancellable
+
+    _set_state(phone, {"step": "IDLE"})
+    order = (db.query(Order)
+             .filter(Order.id == order_id, Order.user_id == user.id)
+             .first() if user else None)
+    if order is None:
+        return f"We couldn't find order #{order_id} on your account."
+
+    refusal = why_not_cancellable(order)
+    if refusal:
+        return f"*Order #{order.id}* can't be cancelled.\n\n{refusal}"
+
+    # Through update_order_status, so the cancellation releases the stock,
+    # emits its event, broadcasts and notifies exactly as the website's does.
+    update_order_status(db, order.id, StatusUpdate(
+        status="CANCELLED", reason="Cancelled by the customer over WhatsApp"))
+    return (f"*Order #{order.id}* has been cancelled.\n\n"
+            f"Nothing has been charged. Reply *1* whenever you'd like to order again.")
+
+
 # What the bot is waiting for at each step, for when something interrupts and
 # the customer needs putting back where they were.
 _STEP_QUESTION = {
@@ -693,6 +801,8 @@ _STEP_QUESTION = {
     "SELECT_TIME": "the delivery time, by number",
     "CONFIRM": "*confirm* to place the order",
     "AWAITING_STATUS_ID": "your order number",
+    "CANCEL_WHICH": "which order number to cancel",
+    "CANCEL_CONFIRM": "*yes* if you want that order cancelled",
 }
 
 
@@ -821,12 +931,49 @@ def _reply_to_customer(phone: str, message: str, user: Optional[User]) -> str:
         # they typed was *cancel*, which is the word the bot itself tells them
         # to use to get out. It sat at the bottom of this function where only a
         # step that had already fallen through could reach it.
+        # Answering the "cancel which one?" and "are you sure?" questions,
+        # before the general cancel below, which would otherwise read the
+        # answer as a fresh request and ask again.
+        if step == "CANCEL_WHICH":
+            offered = state.get("cancellable") or []
+            picked = action.get("order_id")
+            if act == "CANCEL_PICK" and picked in offered:
+                return _cancel_it(db, phone, picked, user)
+            if act in ("CANCEL_ORDER", "SKIP"):
+                _set_state(phone, {"step": "IDLE"})
+                return "Left as they are. Nothing has been cancelled."
+            return ("Please reply with one of these order numbers: "
+                    + ", ".join(str(i) for i in offered))
+
+        if step == "CANCEL_CONFIRM":
+            oid = state.get("cancel_order_id")
+            if act == "CONFIRM_ORDER":
+                return _cancel_it(db, phone, oid, user)
+            # Only an explicit yes cancels. Cancelling a cake is not something
+            # to do on an ambiguous reply - and "cancel" typed here is just as
+            # likely to mean "cancel this question".
+            _set_state(phone, {"step": "IDLE"})
+            return (f"*Order #{oid}* has NOT been cancelled.\n\n"
+                    f"Reply *cancel order* if you change your mind.")
+
         if act == "CANCEL_ORDER":
-            had_order = step != "IDLE"
-            _clear_state(phone)
-            return ("Order cancelled. You can start a new order anytime."
-                    if had_order else
-                    "Nothing to cancel — reply *1* whenever you would like to order.")
+            # One word, two quite different things.
+            #
+            # Mid-conversation it means "stop this, I do not want to go on
+            # answering questions". The bot itself tells people to type cancel
+            # to get out of a step, so that has to stay instant and
+            # unconditional.
+            #
+            # At IDLE it means the order they have already placed - and this
+            # could not do it at all. It answered "Nothing to cancel" to a
+            # customer looking straight at an order they wanted rid of, which
+            # is how the shop ended up taking cancellations by hand.
+            if step != "IDLE":
+                _clear_state(phone)
+                return ("Cancelled — nothing was ordered.\n\n"
+                        "Reply *1* to start again, or *cancel order* if you meant "
+                        "an order you have already placed.")
+            return _offer_to_cancel_a_placed_order(db, phone, user)
 
         # ─── WELCOME ─────────────────────────
         if act == "WELCOME" or (step == "IDLE" and act == "UNKNOWN"):
