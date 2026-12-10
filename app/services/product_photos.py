@@ -58,6 +58,16 @@ OUTSIDE: dict[str, str] = {
     "Pesto Babka": "/bakes/pesto-babka.webp",
     "Baileys Coffee Mousse Cake": "/cakes/baileys-coffee-mousse-cake.webp",
     "Chocolate Coffee Baileys Mousse Cake Tub": "/cakes/baileys-coffee-mousse-cake.webp",
+    "Vanilla Bean Strawberry Choux Pastry": "/seasonal/vanilla-bean-strawberry-choux-pastry.webp",
+    "Cinnamon Roll": "/seasonal/cinnamon-roll.webp",
+    "Vanilla Strawberry Cloud Cake": "/seasonal/vanilla-strawberry-cloud-cake.webp",
+    "Chocolate Strawberry Cloud Cake": "/seasonal/chocolate-strawberry-cloud-cake.webp",
+    "Apple Crumble Tea Cake": "/seasonal/apple-crumble-tea-cake.webp",
+    "Chocolate Strawberry Brownie": "/seasonal/chocolate-strawberry-brownie.webp",
+    "White Chocolate Strawberry Pistachio Crumble Cake": "/seasonal/white-chocolate-strawberry-pistachio-crumble-cake.webp",
+    "Chocolate Strawberry Pudding": "/seasonal/chocolate-strawberry-pudding.webp",
+    "Banana Strawberry Pie": "/seasonal/banana-strawberry-pie.webp",
+    "Christmas Plum Cake": "/seasonal/christmas-plum-cake.webp",
 }
 
 INSIDE: dict[str, str] = {
@@ -81,6 +91,15 @@ INSIDE: dict[str, str] = {
     "Pesto Babka": "/bakes/pesto-babka-from-above.webp",
     "Baileys Coffee Mousse Cake": "/cakes/baileys-coffee-mousse-cake-slice.webp",
     "Chocolate Coffee Baileys Mousse Cake Tub": "/cakes/baileys-coffee-mousse-cake-slice.webp",
+    "Vanilla Bean Strawberry Choux Pastry": "/seasonal/vanilla-bean-strawberry-choux-pastry-slice.webp",
+    "Vanilla Strawberry Cloud Cake": "/seasonal/vanilla-strawberry-cloud-cake-slice.webp",
+    "Chocolate Strawberry Cloud Cake": "/seasonal/chocolate-strawberry-cloud-cake-slice.webp",
+    "Apple Crumble Tea Cake": "/seasonal/apple-crumble-tea-cake-slice.webp",
+    "Chocolate Strawberry Pudding": "/seasonal/chocolate-strawberry-pudding-slice.webp",
+    "Banana Strawberry Pie": "/seasonal/banana-strawberry-pie-slice.webp",
+    "Christmas Plum Cake": "/seasonal/christmas-plum-cake-slice.webp",
+    "Chocolate Strawberry Brownie": "/seasonal/chocolate-strawberry-brownie-boxed.webp",
+    "White Chocolate Strawberry Pistachio Crumble Cake": "/seasonal/white-chocolate-strawberry-pistachio-crumble-cake-from-above.webp",
 }
 
 
