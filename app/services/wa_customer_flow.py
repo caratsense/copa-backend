@@ -477,6 +477,17 @@ def _catalogue(db) -> list[dict]:
         out.append({
             "id": p.id, "name": p.name, "base_price": p.base_price,
             "pricing_unit": p.pricing_unit,
+            # Only the tags that answer a question a customer actually asks.
+            # The rest - "belgian", "bestseller", "weight-500g" - are how the
+            # shop files a cake, and feeding the lot to the assistant gave it
+            # sixty words of noise per row to hallucinate from.
+            #
+            # Without these it had no dietary information whatsoever, so
+            # "do you have anything eggless?" was answered by guessing. It
+            # guessed no.
+            "tags": [t for t in (p.tags or [])
+                     if t in ("eggless", "contains-egg", "sugar-free",
+                              "contains-alcohol")],
             # Carried so the flow can stop offering a flavour list for
             # something the kitchen does not flavour to order.
             "is_customizable": bool(p.is_customizable),
@@ -800,7 +811,7 @@ def _reply_to_customer(phone: str, message: str, user: Optional[User]) -> str:
             return _answer_without_losing_the_order(db, phone, state, step, interrupt, user)
 
         products = _catalogue(db)
-        context = {"step": step, "products": products}
+        context = {"step": step, "products": products, "db": db}
         action = parse_message(message, "customer", context)
         act = action.get("action", "UNKNOWN")
 

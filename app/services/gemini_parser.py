@@ -60,7 +60,21 @@ def parse_message(message: str, role: str, context: dict) -> dict:
         try:
             return _groq_parse(message, role, context)
         except Exception as e:
-            logger.error(f"[AI] Groq failed: {e}")
+            # The body, not just the status line. Groq puts the actual reason
+            # in there - a retired model id, a prompt it would not answer, or
+            # "max completion tokens reached before generating a valid
+            # document" - and str(HTTPStatusError) carries none of it. Every
+            # one of those reads as a bare 400 in the log, which is how the
+            # parser managed to be broken without anybody being able to see
+            # why from the logs alone.
+            body = getattr(getattr(e, "response", None), "text", "")
+            logger.error("[AI] Groq failed for role=%s step=%s: %s %s",
+                         role, context.get("step"), e, body[:500])
+    else:
+        # Not a warning anyone can act on at runtime, but the difference
+        # between "the assistant is broken" and "the assistant was never
+        # switched on" is the first thing asked when the bot goes quiet.
+        logger.warning("[AI] GROQ_API_KEY is not set - no question can be answered")
     return {"action": "UNKNOWN"}
 
 
@@ -118,6 +132,20 @@ def _quick_match(message: str, role: str, context: dict) -> dict | None:
         if (any(w in msg for w in ("STATUS", "TRACK", "KAHAN"))
                 or any(p in msg for p in ("WHERE IS MY", "WHERE'S MY", "WHERES MY"))):
             return {"action": "CHECK_STATUS"}
+        # A question is not an order.
+        #
+        # "ORDER" and "CAKE" are in "what is the price of a 1kg chocolate
+        # cake" as surely as they are in "I want to order a cake", and the
+        # rule below answered both by opening an order form. So the commonest
+        # question a bakery is asked - how much is it - was never once
+        # answered; it was met with "which category would you like?".
+        #
+        # Returning None rather than an action hands the message to the model,
+        # which is the only thing here that can answer a question. The broad
+        # rule keeps everything it was ever right about: "cake chahiye",
+        # "I want to order", "buy".
+        if _looks_like_a_question(msg):
+            return None
         if any(w in msg for w in ("ORDER", "CAKE", "BUY", "CHAHIYE", "KARNA")):
             return {"action": "START_ORDER"}
 
@@ -151,7 +179,75 @@ def _quick_match(message: str, role: str, context: dict) -> dict | None:
     return None
 
 
-def business_info() -> str:
+# Words that make a sentence a question rather than an instruction. Hindi and
+# Hinglish included because most of this shop's WhatsApp is written that way,
+# and "kitna" is the single most common thing anyone types at a bakery.
+#
+# Deliberately NOT here: "ORDER", "CAKE", "BUY". Those say what the customer
+# wants, not that they are asking something.
+_QUESTION_WORDS = (
+    "HOW MUCH", "HOW MANY", "HOW LONG", "WHAT", "WHICH", "WHEN", "WHY",
+    "DO YOU", "DOES", "CAN I", "CAN YOU", "IS THERE", "ARE THERE", "ANY",
+    "KITNA", "KITNE", "KITNI", "KYA", "KAISE", "KAUN",
+    "PRICE", "COST", "RATE", "AVAILABLE", "EGGLESS", "SUGAR FREE", "SUGAR-FREE",
+)
+
+
+def _looks_like_a_question(msg: str) -> bool:
+    """
+    Whether this reads as a question, on an already-uppercased message.
+
+    A question mark settles it. Without one - and most people do not punctuate
+    on WhatsApp - the leading words are what distinguish "kitna hai" from
+    "cake chahiye".
+    """
+    return "?" in msg or any(w in msg for w in _QUESTION_WORDS)
+
+
+def _menu_for_prompt(products: list[dict]) -> str:
+    """
+    The menu as the assistant is allowed to describe it.
+
+    It used to be `json.dumps(products[:8])`: eight raw rows, carrying no
+    dietary information at all because the catalogue never collected any. So
+    the model, asked "do you have anything eggless?", had nothing to read and
+    guessed - and told a customer no, while twenty-five of the sixty-nine
+    cakes on sale are eggless.
+
+    Eight was also a quiet cap on the whole menu. Anything from the ninth row
+    down did not exist as far as the assistant was concerned.
+    """
+    if not products:
+        return "(menu unavailable - say you will check rather than guessing)"
+
+    lines = []
+    for p in products:
+        tags = set(p.get("tags") or [])
+        notes = []
+        if "eggless" in tags:
+            notes.append("eggless")
+        elif "contains-egg" in tags:
+            notes.append("contains egg")
+        if "sugar-free" in tags:
+            notes.append("sugar-free")
+        if "contains-alcohol" in tags:
+            notes.append("contains alcohol")
+
+        options = [o for o in (p.get("options") or []) if o.get("price")]
+        if options:
+            price = ", ".join(f"{o['label']} Rs{o['price']:.0f}" for o in options)
+        else:
+            per_kg = "/kg" if p.get("pricing_unit") == "kg" else ""
+            price = f"Rs{p.get('base_price', 0):.0f}{per_kg}"
+
+        lines.append(
+            f"- {p.get('name')} ({p.get('section', 'More')}): {price}"
+            + (f" [{', '.join(notes)}]" if notes else "")
+        )
+    return "\n".join(lines)
+
+
+def business_info(db=None) -> str:
     """
     The facts the assistant is allowed to state about the bakery.
 
@@ -170,10 +266,32 @@ def business_info() -> str:
     it at all, and app/services/wa_escalation.py decides in code when it goes
     out.
     """
+    from app.services import store_hours
+
+    # Read, never written down here. This line said "minimum 24 hours advance
+    # notice" while the kitchen's actual floor was three, so the assistant
+    # spent months turning away same-day orders the kitchen would happily have
+    # baked. A number copied into a prompt is a number nobody updates;
+    # store_hours owns it, and the checkout and the API already obey it.
+    menu_lead = store_hours.MENU_MIN_LEAD_HOURS
+    custom_lead = store_hours.CUSTOM_MIN_LEAD_HOURS
+
+    # What the shop is doing this week, not what it does in general. Promising
+    # delivery while the kitchen is on collection-only is a promise the
+    # customer will quote back.
+    fulfilment = "Delivery across Lucknow"
+    if db is not None and not store_hours.delivery_enabled(db):
+        fulfilment = "Collection from our Lucknow kitchen — delivery is paused"
+
     return f"""- Founded by Shriya Mahendru
 - 40+ flavors, premium handcrafted cakes
-- Delivery across Lucknow
-- Orders require minimum 24 hours advance notice
+- {fulfilment}
+- NOTICE, not duration: the customer chooses the delivery date and slot
+  themselves. A cake off the menu needs at least {menu_lead} hours' notice;
+  a custom cake designed on the website needs at least {custom_lead} hours.
+  NEVER say how long delivery "takes", and never quote a window such as
+  "2-3 hours" - there is no such promise and the kitchen cannot keep one.
+  Give the minimum notice and invite them to pick a slot on the website.
 - Website: {SITE}
 - Payment: Online (UPI/Card), in advance
 - You do NOT have a phone number to give out. If someone asks for a number,
@@ -188,11 +306,30 @@ def _groq_parse(message: str, role: str, context: dict) -> dict:
     system = f"""You are a professional WhatsApp assistant for Cake O' Clock — a premium bakery in Lucknow, India.
 
 BUSINESS INFO:
-{business_info()}
+{business_info(context.get("db"))}
 
-MENU: {json.dumps(products[:8]) if products else "Fetching..."}
+MENU — this is the complete list of what is on sale. If something is not on
+it, we do not currently sell it. Prices are in rupees; a cake with sizes is
+listed with the price of each size.
+{_menu_for_prompt(products)}
+
+NEVER INVENT A FACT. Every price, size, flavour, ingredient, dietary claim and
+timing you state must come from BUSINESS INFO or MENU above. If what the
+customer asked is not there, say you will check with the team and offer what
+IS there.
+
+DIETARY CLAIMS are the ones that matter most and the ones most often got
+wrong. A cake is eggless ONLY if its menu line says [eggless], and contains
+egg ONLY if the line says [contains egg]. Roughly half the menu says neither:
+for those we have not recorded it, so do NOT infer it from the name, the
+flavour, or anything else — say you will confirm with the kitchen.
+Listing the cakes that ARE marked eggless is always safe, and there are
+plenty of them, so an eggless request is never a reason to turn someone away.
 
 TONE: Professional and courteous. Not overly casual, not robotic. Like a trained bakery staff member. Reply in the same language the customer uses (Hindi/English/Hinglish). Use maximum 1-2 emojis per message. Be concise — no filler text.
+
+LENGTH: keep "reply" under 60 words. This is WhatsApp, and a reply that
+lists every cake is one nobody reads. Name two or three and offer more.
 
 ROLE: {role} | STATE: {step}
 
@@ -242,16 +379,37 @@ IMPORTANT: If someone asks a question (suggest, price, timing, delivery, flavors
 {"action":"ADMIN_ORDERS"}
 {"action":"CONVERSATIONAL","reply":"helpful reply"}"""
 
-    resp = httpx.post(GROQ_CHAT_URL,
-        headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}", "Content-Type": "application/json"},
-        json={"model": settings.GROQ_CHAT_MODEL,
+    body = {"model": settings.GROQ_CHAT_MODEL,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": message}],
-            "temperature": 0.15, "max_tokens": 300,
+            "temperature": 0.15,
+            # 300 was not enough, and it failed in the worst way: the
+            # model wrote a long reply, ran out mid-object, and Groq
+            # rejected the whole call with 400 json_validate_failed -
+            # "max completion tokens reached before generating a valid
+            # document". The customer got the generic welcome instead of
+            # an answer, and the log said the request was invalid rather
+            # than too long.
+            #
+            # It only became reachable once questions were routed here,
+            # as they should be: a price question against a sixty-cake
+            # menu is exactly the reply that runs long. This cap is the
+            # backstop; the word limit in the prompt is what is meant to
+            # keep replies short.
+            "max_tokens": 700,
             # Ask Groq for JSON rather than hoping for it. The reply is parsed
             # with json.loads, so a model that explains itself first, or wraps
             # the object in prose, breaks the bot as surely as a retired model
             # does. The fence-stripping below stays as a second line.
-            "response_format": {"type": "json_object"}}, timeout=10)
+            "response_format": {"type": "json_object"}}
+    # Only when it is set, and only reasoning models accept it at all.
+    if settings.GROQ_REASONING_EFFORT:
+        body["reasoning_effort"] = settings.GROQ_REASONING_EFFORT
+
+    resp = httpx.post(
+        GROQ_CHAT_URL,
+        headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}",
+                 "Content-Type": "application/json"},
+        json=body, timeout=10)
     resp.raise_for_status()
     text = resp.json()["choices"][0]["message"]["content"]
     text = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()

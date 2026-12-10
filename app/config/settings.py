@@ -104,6 +104,21 @@ class Settings(BaseSettings):
     # eight real phrasings correctly, Hinglish included.
     GROQ_CHAT_MODEL: str = "openai/gpt-oss-20b"
     GROQ_TRANSCRIBE_MODEL: str = "whisper-large-v3"
+    # How hard the chat model is allowed to think before answering.
+    #
+    # gpt-oss is a reasoning model and its thinking is billed, and capped,
+    # against max_tokens like any other completion. At the default effort a
+    # price question across the sixty-cake menu spent 427 tokens, most of them
+    # reasoning, and used to overrun the cap entirely - Groq then rejected the
+    # whole call with 400 json_validate_failed and the customer got a generic
+    # welcome instead of an answer. At "low" the same question costs 174 and
+    # answers better, because classifying an intent and quoting a price off a
+    # list given in the prompt is not a reasoning problem.
+    #
+    # A setting rather than a literal because it is only valid for reasoning
+    # models: point GROQ_CHAT_MODEL at something else and this is set to ""
+    # to drop the parameter, with no code change.
+    GROQ_REASONING_EFFORT: str = "low"
     GEMINI_API_KEY: str = ""  # kept for backward compat
     GEMINI_MODEL: str = "gemini-2.0-flash"
 
