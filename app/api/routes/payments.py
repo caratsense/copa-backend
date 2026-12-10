@@ -23,8 +23,9 @@ import hmac
 import logging
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from starlette.requests import ClientDisconnect
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -164,6 +165,36 @@ def _release_for_production(db: Session, order_id: int) -> None:
         logger.error("[PAYU] Assignment after payment failed for order %s: %s", order_id, e)
 
 
+def _announce_settled_order(order_id: int) -> None:
+    """
+    Tell the customer, the shop and the kitchen — after the response has gone.
+
+    These two used to run inline, before the callback answered. Between them
+    they make several WhatsApp calls and assign a baker, which took the
+    callback six seconds; PayU's own webhook client gives up at about two and
+    a half, so its leg was logged 499 and retried, and the browser leg could
+    hang up mid-request too.
+
+    Nothing was ever lost to that, because settlement is committed before this
+    runs — but the response has nothing to wait for, so it no longer does.
+
+    Opens its own session on purpose: the request's is closed the moment the
+    response is sent, and these would be using it after that.
+    """
+    from app.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        # Order matters: the confirmation reads the order at CONFIRMED, while
+        # assignment moves it to ASSIGNED and sends the baker their own copy.
+        _confirm_to_customer_and_admin(db, order_id)
+        _release_for_production(db, order_id)
+    except Exception as e:                       # noqa: BLE001 — the money is already in
+        logger.error("[PAYU] Post-settlement announcement failed for order %s: %s", order_id, e)
+    finally:
+        db.close()
+
+
 @router.post("/create-order")
 def create_payment_order(
     data: PaymentOrderRequest,
@@ -267,7 +298,11 @@ def create_payment_order(
 
 
 @router.post("/payu-callback")
-async def payu_callback(request: Request, db: Session = Depends(get_db)):
+async def payu_callback(
+    request: Request,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """
     PayU posts the payment result here (browser navigation).
 
@@ -280,8 +315,17 @@ async def payu_callback(request: Request, db: Session = Depends(get_db)):
       * the amount must equal what the order actually costs;
       * an order already settled is left alone, so repeated callbacks are safe.
     """
-    form = await request.form()
-    d = {k: str(v) for k, v in form.items()}
+    try:
+        form = await request.form()
+        d = {k: str(v) for k, v in form.items()}
+    except ClientDisconnect:
+        # The phone hung up before the body finished arriving, so there is no
+        # payment result to read and nobody left to redirect. Settlement is
+        # not lost: PayU's webhook is a separate request to this same URL and
+        # carries the same result.
+        logger.warning("[PAYU] Callback body never arrived — client disconnected")
+        return JSONResponse(status_code=200,
+                            content={"received": False, "reason": "client disconnected"})
     # A webhook may send JSON where the browser redirect sends a form. Falling
     # back keeps one endpoint correct for both.
     if not d:
@@ -349,6 +393,33 @@ async def payu_callback(request: Request, db: Session = Depends(get_db)):
         return _fail("bad hash", order_id=order_id)
 
     if status != "success":
+        # Record it. Leaving the order PENDING made a declined card
+        # indistinguishable from a customer who never reached the gateway at
+        # all, and from one still typing their PIN — so the shop could not
+        # tell which of them to phone. PAID/FAILED is what this endpoint
+        # always claimed to write.
+        #
+        # The hash is verified above, so this is genuinely PayU speaking. The
+        # success path's guards still apply: a settled order is never
+        # un-settled, and a dead attempt must not overwrite a live one.
+        #
+        # FAILED keeps the order chaseable — is_payable() asks whether the
+        # money arrived, not whether an attempt is outstanding — and makes the
+        # next attempt mint a fresh txnid, which PayU requires.
+        dead = _lock_order(db, order_id)
+        if dead is None:
+            return _fail("unknown order", order_id=order_id)
+        if dead.payment_status == PaymentStatus.PAID:
+            db.rollback()
+            logger.info("[PAYU] Late %s callback for already-paid order %s ignored",
+                        status, order_id)
+        elif not dead.payment_id or not hmac.compare_digest(dead.payment_id, txnid):
+            db.rollback()
+            logger.info("[PAYU] Stale %s callback for order %s ignored (txnid %s)",
+                        status, order_id, txnid)
+        else:
+            dead.payment_status = PaymentStatus.FAILED
+            db.commit()
         return _fail(f"status={status}", order_id=order_id)
 
     # Lock the row: PayU can deliver the same callback more than once, and the
@@ -389,10 +460,7 @@ async def payu_callback(request: Request, db: Session = Depends(get_db)):
     db.commit()
     logger.info("[PAYU] Order %s settled for %.2f (txnid %s)", order_id, paid, txnid)
 
-    # Order of these two matters: the confirmation reads the order at CONFIRMED,
-    # while assignment moves it to ASSIGNED and sends the baker their own copy.
-    _confirm_to_customer_and_admin(db, order_id)
-    _release_for_production(db, order_id)
+    background.add_task(_announce_settled_order, order_id)
     return _answer(True, f"{front}/orders/{order_id}?placed=1")
 
 

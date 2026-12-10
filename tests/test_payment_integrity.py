@@ -192,6 +192,7 @@ def test_duplicate_callback_is_idempotent(client, db, customer, payu, catalogue)
 
 
 def test_failed_status_callback_does_not_settle(client, db, customer, payu):
+    """A declined payment is recorded as declined, and never as settled."""
     order = online_order(db, customer)
     order.payment_id = f"CO{order.id}-genuine"
     db.commit()
@@ -199,7 +200,160 @@ def test_failed_status_callback_does_not_settle(client, db, customer, payu):
     callback(client, order, order.payment_id, "5000.00", status="failure")
 
     db.refresh(order)
+    assert order.payment_status != PaymentStatus.PAID
+    # Not PENDING: that is the state of an order nobody has tried to pay for,
+    # and the shop has to be able to tell the two apart.
+    assert order.payment_status == PaymentStatus.FAILED
+
+
+def test_a_declined_payment_is_still_worth_chasing(client, db, customer, payu):
+    """
+    FAILED must not read as "settled, stop asking".
+
+    is_payable() asks whether the money arrived — not whether an attempt is
+    outstanding — so the payment chase and the admin's reminder button both
+    still see this order.
+    """
+    from app.services.order_service import is_payable
+
+    order = online_order(db, customer)
+    order.payment_id = f"CO{order.id}-genuine"
+    db.commit()
+
+    callback(client, order, order.payment_id, "5000.00", status="failure")
+    db.refresh(order)
+
+    assert not is_payable(order)
+
+
+def test_retrying_after_a_failure_gets_a_fresh_txnid(client, db, customer, payu, catalogue):
+    """PayU refuses a repeated txnid, so a genuine retry needs a new one."""
+    order = online_order(db, customer)
+    first = client.post("/payments/create-order", headers=auth(customer),
+                        json={"order_id": order.id, "payment_method": "ONLINE"})
+    txnid = first.json()["params"]["txnid"]
+
+    callback(client, order, txnid, "5000.00", status="failure")
+    db.refresh(order)
+    assert order.payment_status == PaymentStatus.FAILED
+
+    second = client.post("/payments/create-order", headers=auth(customer),
+                         json={"order_id": order.id, "payment_method": "ONLINE"})
+    assert second.status_code == 200
+    assert second.json()["params"]["txnid"] != txnid
+
+
+def test_a_late_failure_never_un_settles_a_paid_order(client, db, customer, payu, catalogue):
+    """
+    PayU can deliver a failure for an attempt that was later retried and paid.
+
+    Order of arrival is not guaranteed, and money in the bank outranks a
+    stale verdict about it.
+    """
+    order = online_order(db, customer)
+    order.payment_id = f"CO{order.id}-genuine"
+    db.commit()
+
+    callback(client, order, order.payment_id, "5000.00")
+    db.refresh(order)
+    assert order.payment_status == PaymentStatus.PAID
+
+    callback(client, order, order.payment_id, "5000.00", status="failure")
+
+    db.refresh(order)
+    assert order.payment_status == PaymentStatus.PAID
+
+
+def test_a_stale_failure_does_not_overwrite_a_live_attempt(client, db, customer, payu):
+    """
+    The customer abandoned one attempt and started another. The first one's
+    failure must not mark the order dead while the second is still at PayU.
+    """
+    order = online_order(db, customer)
+    abandoned = f"CO{order.id}-abandoned"
+    order.payment_id = f"CO{order.id}-current"
+    db.commit()
+
+    callback(client, order, abandoned, "5000.00", status="failure")
+
+    db.refresh(order)
     assert order.payment_status == PaymentStatus.PENDING
+    assert order.payment_id == f"CO{order.id}-current"
+
+
+def test_a_callback_whose_body_never_arrives_does_not_crash(client, db, customer, payu, monkeypatch):
+    """
+    The customer's phone hung up mid-POST. Observed in production on 3 Dec:
+    an unhandled starlette ClientDisconnect out of request.form().
+
+    There is no payment result in a body that never arrived, so the honest
+    answer is "nothing happened" — PayU's webhook carries the same result on
+    its own connection.
+    """
+    from starlette.requests import ClientDisconnect, Request
+
+    async def hangs_up(self):
+        raise ClientDisconnect()
+
+    monkeypatch.setattr(Request, "form", hangs_up)
+
+    order = online_order(db, customer)
+    order.payment_id = f"CO{order.id}-genuine"
+    db.commit()
+
+    res = callback(client, order, order.payment_id, "5000.00")
+
+    assert res.status_code == 200
+    assert res.json()["received"] is False
+    db.refresh(order)
+    assert order.payment_status == PaymentStatus.PENDING
+
+
+def test_settlement_survives_an_announcement_that_throws(client, db, customer, payu, catalogue):
+    """
+    The WhatsApp sends and the baker handover now run after the response, on
+    their own session. A failure in either must not cost the shop the payment.
+    """
+    import app.api.routes.payments as pay
+
+    def explodes(*a, **k):
+        raise RuntimeError("Meta is down")
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(pay, "_confirm_to_customer_and_admin", explodes)
+    try:
+        order = online_order(db, customer)
+        order.payment_id = f"CO{order.id}-genuine"
+        db.commit()
+
+        res = callback(client, order, order.payment_id, "5000.00")
+        assert res.status_code == 303
+    finally:
+        monkey.undo()
+
+    db.refresh(order)
+    assert order.payment_status == PaymentStatus.PAID
+
+
+def test_the_announcement_works_on_its_own_session(client, db, customer, payu, catalogue):
+    """
+    It is handed to BackgroundTasks, so by the time it runs the request's
+    session is closed — it has to open its own. Called here the way the
+    background runner calls it: an order id and nothing else.
+    """
+    import app.api.routes.payments as pay
+
+    order = online_order(db, customer)
+    order.payment_status = PaymentStatus.PAID
+    order.status = OrderStatus.RECEIVED
+    db.commit()
+    order_id = order.id
+
+    pay._announce_settled_order(order_id)
+
+    db.expire_all()
+    moved = db.query(Order).filter(Order.id == order_id).first()
+    assert moved.status != OrderStatus.RECEIVED, "the order never left the payment queue"
 
 
 # ─── PRODUCTION GATE ─────────────────────────────────
